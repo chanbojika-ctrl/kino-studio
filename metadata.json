@@ -1,0 +1,6 @@
+{
+  "name": "KinoFlow Studio",
+  "description": "High-end AI film production studio, screenplay breakdown, storyboarder, color grader, and multi-track timeline editor.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
