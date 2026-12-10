@@ -7,6 +7,7 @@ export const TRANSLATIONS: Record<
     navTimeline: string;
     navScreenplay: string;
     navStoryboard: string;
+    navMarketing: string;
     navAgent: string;
     navModels: string;
     exportFilm: string;
@@ -61,6 +62,7 @@ export const TRANSLATIONS: Record<
     navTimeline: 'ស្ទូឌីយោ',
     navScreenplay: 'សាច់រឿង',
     navStoryboard: 'ផ្ទាំងរូបភាព',
+    navMarketing: 'ទីផ្សារ',
     navAgent: 'ភ្នាក់ងារដឹកនាំ',
     navModels: 'គំរូ និងក្រេឌីត',
     exportFilm: 'នាំចេញភាពយន្ត',
@@ -77,7 +79,7 @@ export const TRANSLATIONS: Record<
     duplicateShot: 'ចម្លងឈុត',
     deleteShot: 'លុបឈុត',
     addShot: 'បន្ថែមឈុត',
-    resetProject: 'ស្តារគម្រោងដើម',
+    resetProject: 'ស្ដារគម្រោងដើម',
     safeGuides: 'បន្ទាត់ស៊ុមកាមេរ៉ា',
     play: 'ចាក់',
     pause: 'ផ្អាក',
@@ -96,7 +98,7 @@ export const TRANSLATIONS: Record<
     dialogueLine: 'ពាក្យសន្ទនា / អក្សររត់',
     generateVoForShot: 'បង្កើតសំឡេង AI សម្រាប់ឈុតនេះ',
     screenplayHeading: 'ស្ថាបត្យករសាច់រឿង និងប្លង់ថត',
-    screenplaySub: 'បម្លែងគំនិតរឿងទៅជាតារាងប្លង់ថត កញ្ចក់កាមេរ៉ា ពន្លឺ និងពាក្យសន្ទនាដោយស្វ័យប្រវត្តិ។',
+    screenplaySub: 'បំប្លែងគំនិតរឿងទៅជាតារាងប្លង់ថត កញ្ចក់កាមេរ៉ា ពន្លឺ និងពាក្យសន្ទនាដោយស្វ័យប្រវត្តិ។',
     generateBreakdown: 'បំបែកប្លង់ថតភាពយន្ត',
     sendToTimeline: 'បញ្ជូនឈុតទាំងអស់ទៅ Timeline',
     storyboardHeading: 'ផ្ទាំងរូបភាព និងប្រអប់បញ្ជា Flow',
@@ -114,6 +116,7 @@ export const TRANSLATIONS: Record<
     navTimeline: 'Timeline',
     navScreenplay: 'Screenplay',
     navStoryboard: 'Storyboard',
+    navMarketing: 'Marketing',
     navAgent: 'Director Agent',
     navModels: 'Models & Credits',
     exportFilm: 'Export Film',

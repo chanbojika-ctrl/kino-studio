@@ -42,3 +42,19 @@ export function generateSrtContent(cues: SubtitleCue[]): string {
     })
     .join('\n');
 }
+
+function formatVttTime(seconds: number): string {
+  const safe = Math.max(0, seconds);
+  const hrs = Math.floor(safe / 3600);
+  const mins = Math.floor((safe % 3600) / 60);
+  const secs = Math.floor(safe % 60);
+  const ms = Math.floor((safe % 1) * 1000);
+  return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}.${String(ms).padStart(3, '0')}`;
+}
+
+export function generateVttContent(cues: SubtitleCue[]): string {
+  const body = cues
+    .map((cue) => `${formatVttTime(cue.startTimeSec)} --> ${formatVttTime(cue.endTimeSec)}\n${cue.text}\n`)
+    .join('\n');
+  return `WEBVTT\n\n${body}`;
+}

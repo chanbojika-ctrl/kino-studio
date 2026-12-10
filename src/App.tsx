@@ -3,6 +3,9 @@ import {
   AmbientScoreMood,
   AspectRatioMode,
   AudioTrackClip,
+  BrandOverlayConfig,
+  CaptionStyle,
+  CaptionStyleConfig,
   ColorGrade,
   DirectorMessage,
   FilmProject,
@@ -16,6 +19,8 @@ import {
 } from './types/cinema';
 import { DEFAULT_PROJECT, LUT_PRESETS } from './data/starterProject';
 import { buildClipTimeline } from './utils/canvasRenderer';
+import { clampKeyframesToDuration } from './utils/keyframes';
+import { playheadBus } from './utils/playheadBus';
 import { TopBar } from './components/TopBar';
 import { MediaBinPanel } from './components/MediaBinPanel';
 import { CinemaMonitor } from './components/CinemaMonitor';
@@ -23,10 +28,12 @@ import { InspectorPanel } from './components/InspectorPanel';
 import { TimelinePanel } from './components/TimelinePanel';
 import { ScreenplayView } from './components/ScreenplayView';
 import { StoryboardView } from './components/StoryboardView';
+import { MarketingStudioView } from './components/MarketingStudioView';
 import { DirectorAgentView } from './components/DirectorAgentView';
 import { ModelsCreditsView } from './components/ModelsCreditsView';
 import { ExportModal } from './components/ExportModal';
 import { ProjectManagerModal } from './components/ProjectManagerModal';
+import { OfflineIndicator } from './components/OfflineIndicator';
 
 const PROJECT_STORAGE_KEY = 'kinoflow_studio_project_v1';
 const LIBRARY_STORAGE_KEY = 'kinoflow_studio_library_v1';
@@ -93,7 +100,7 @@ function loadInitialLibrary(): FilmProject[] {
 
 export default function App() {
   const [language, setLanguage] = useState<Language>('km');
-  const [activeTab, setActiveTab] = useState<WorkspaceTab>('timeline');
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>('marketing');
   const [projects, setProjects] = useState<FilmProject[]>(loadInitialLibrary);
   const [project, setProject] = useState<FilmProject>(() => loadInitialLibrary()[0] ?? DEFAULT_PROJECT);
   const [past, setPast] = useState<FilmProject[]>([]);
@@ -102,9 +109,16 @@ export default function App() {
   const [selectedClipId, setSelectedClipId] = useState<string | null>(
     () => (loadInitialLibrary()[0] ?? DEFAULT_PROJECT).clips[0]?.id ?? null
   );
+  const [selectedAudioId, setSelectedAudioId] = useState<string | null>(null);
+  const [selectedSubtitleId, setSelectedSubtitleId] = useState<string | null>(null);
   const [currentTime, setCurrentTime] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
+  const [playbackSpeed, setPlaybackSpeed] = useState(1);
   const [isMuted, setIsMuted] = useState(false);
+  const [muteA1, setMuteA1] = useState(false);
+  const [muteA2, setMuteA2] = useState(false);
+  const [hideTitles, setHideTitles] = useState(false);
+  const [hideSubs, setHideSubs] = useState(false);
   const [showGuides, setShowGuides] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [projectManagerOpen, setProjectManagerOpen] = useState(false);
@@ -156,17 +170,24 @@ export default function App() {
   useEffect(() => {
     setProjects((prevLib) => {
       const exists = prevLib.some((p) => p.id === project.id);
-      const updated = exists
+      return exists
         ? prevLib.map((p) => (p.id === project.id ? project : p))
         : [project, ...prevLib];
+    });
+
+    const timer = window.setTimeout(() => {
       try {
-        localStorage.setItem(LIBRARY_STORAGE_KEY, JSON.stringify(updated));
+        setProjects((latestLib) => {
+          localStorage.setItem(LIBRARY_STORAGE_KEY, JSON.stringify(latestLib));
+          return latestLib;
+        });
         localStorage.setItem(PROJECT_STORAGE_KEY, JSON.stringify(project));
       } catch {
         // Ignore quota errors on large blob URLs
       }
-      return updated;
-    });
+    }, 450);
+
+    return () => window.clearTimeout(timer);
   }, [project]);
 
   useEffect(() => {
@@ -187,6 +208,11 @@ export default function App() {
     [windows, selectedClipId]
   );
 
+  const selectedAudioClip = useMemo(
+    () => project.audioClips.find((a) => a.id === selectedAudioId) ?? null,
+    [project.audioClips, selectedAudioId]
+  );
+
   const handleUpdateClip = useCallback(
     (id: string, patch: Partial<ShotClip>) => {
       commitProjectChange(
@@ -205,7 +231,37 @@ export default function App() {
       commitProjectChange(
         (prev) => ({
           ...prev,
-          clips: prev.clips.map((c) => (c.id === id ? { ...c, durationSec } : c)),
+          clips: prev.clips.map((c) =>
+            c.id === id
+              ? {
+                  ...c,
+                  durationSec,
+                  keyframes: clampKeyframesToDuration(c.keyframes, durationSec),
+                }
+              : c
+          ),
+        }),
+        600
+      );
+    },
+    [commitProjectChange]
+  );
+
+  const handleTrimClipStart = useCallback(
+    (id: string, trimStartSec: number, durationSec: number) => {
+      commitProjectChange(
+        (prev) => ({
+          ...prev,
+          clips: prev.clips.map((c) =>
+            c.id === id
+              ? {
+                  ...c,
+                  trimStartSec,
+                  durationSec,
+                  keyframes: clampKeyframesToDuration(c.keyframes, durationSec),
+                }
+              : c
+          ),
         }),
         600
       );
@@ -282,30 +338,64 @@ export default function App() {
     [commitProjectChange]
   );
 
+  const handleReorderClip = useCallback(
+    (fromId: string, toId: string) => {
+      if (fromId === toId) return;
+      commitProjectChange((prev) => {
+        const fromIdx = prev.clips.findIndex((c) => c.id === fromId);
+        const toIdx = prev.clips.findIndex((c) => c.id === toId);
+        if (fromIdx < 0 || toIdx < 0) return prev;
+        const next = [...prev.clips];
+        const [moved] = next.splice(fromIdx, 1);
+        next.splice(toIdx, 0, moved);
+        return { ...prev, clips: next };
+      });
+    },
+    [commitProjectChange]
+  );
+
   const handleSplitAtPlayhead = useCallback(() => {
-    const win = windows.find((w) => currentTime > w.startSec + 0.5 && currentTime < w.endSec - 0.5);
+    const activeT = isPlaying ? playheadBus.get() : currentTime;
+    const win = windows.find((w) => activeT > w.startSec + 0.5 && activeT < w.endSec - 0.5);
     if (!win) return;
-    const firstDur = Number((currentTime - win.startSec).toFixed(1));
-    const secondDur = Number((win.endSec - currentTime).toFixed(1));
+    const firstDur = Number((activeT - win.startSec).toFixed(1));
+    const secondDur = Number((win.endSec - activeT).toFixed(1));
+    const rate = win.clip.playbackRate ?? 1;
 
     commitProjectChange((prev) => {
       const idx = prev.clips.findIndex((c) => c.id === win.clip.id);
       if (idx < 0) return prev;
-      const partA: ShotClip = { ...win.clip, durationSec: firstDur };
+      const existingKfs = win.clip.keyframes ?? [];
+      const kfsA = existingKfs.filter((kf) => kf.timeSec <= firstDur);
+      const kfsB = existingKfs
+        .filter((kf) => kf.timeSec > firstDur)
+        .map((kf) => ({
+          ...kf,
+          id: `${kf.id}-b`,
+          timeSec: Number((kf.timeSec - firstDur).toFixed(2)),
+        }));
+      const partA: ShotClip = {
+        ...win.clip,
+        durationSec: firstDur,
+        fadeOutSec: 0,
+        keyframes: kfsA,
+      };
       const partB: ShotClip = {
         ...win.clip,
         id: `clip-${Date.now()}`,
         title: `${win.clip.title} (B)`,
-        trimStartSec: win.clip.trimStartSec + firstDur,
+        trimStartSec: Number((win.clip.trimStartSec + firstDur * rate).toFixed(2)),
         durationSec: secondDur,
         transitionIn: 'cut',
+        fadeInSec: 0,
+        keyframes: kfsB,
       };
       const next = [...prev.clips];
       next.splice(idx, 1, partA, partB);
       setSelectedClipId(partB.id);
       return { ...prev, clips: next };
     });
-  }, [windows, currentTime, commitProjectChange]);
+  }, [windows, isPlaying, currentTime, commitProjectChange]);
 
   const handleAddAudioClip = useCallback(
     (audio: AudioTrackClip) => {
@@ -317,11 +407,127 @@ export default function App() {
     [commitProjectChange]
   );
 
+  const handleUpdateAudioClip = useCallback(
+    (id: string, patch: Partial<AudioTrackClip>) => {
+      commitProjectChange(
+        (prev) => ({
+          ...prev,
+          audioClips: prev.audioClips.map((a) => (a.id === id ? { ...a, ...patch } : a)),
+        }),
+        450
+      );
+    },
+    [commitProjectChange]
+  );
+
+  const handleMoveAudioClip = useCallback(
+    (id: string, startTimeSec: number) => {
+      commitProjectChange(
+        (prev) => ({
+          ...prev,
+          audioClips: prev.audioClips.map((a) => (a.id === id ? { ...a, startTimeSec } : a)),
+        }),
+        600
+      );
+    },
+    [commitProjectChange]
+  );
+
+  const handleResizeAudioClip = useCallback(
+    (id: string, durationSec: number) => {
+      commitProjectChange(
+        (prev) => ({
+          ...prev,
+          audioClips: prev.audioClips.map((a) => (a.id === id ? { ...a, durationSec } : a)),
+        }),
+        600
+      );
+    },
+    [commitProjectChange]
+  );
+
+  const handleSplitAudioAtPlayhead = useCallback(
+    (id: string) => {
+      const activeT = isPlaying ? playheadBus.get() : currentTime;
+      commitProjectChange((prev) => {
+        const idx = prev.audioClips.findIndex((a) => a.id === id);
+        if (idx < 0) return prev;
+        const orig = prev.audioClips[idx];
+        const endT = orig.startTimeSec + orig.durationSec;
+        if (activeT <= orig.startTimeSec + 0.4 || activeT >= endT - 0.4) return prev;
+        const firstDur = Number((activeT - orig.startTimeSec).toFixed(1));
+        const secondDur = Number((endT - activeT).toFixed(1));
+        const partA: AudioTrackClip = { ...orig, durationSec: firstDur, fadeOutSec: 0 };
+        const partB: AudioTrackClip = {
+          ...orig,
+          id: `aud-${Date.now()}`,
+          title: `${orig.title} (B)`,
+          startTimeSec: Number(activeT.toFixed(1)),
+          durationSec: secondDur,
+          fadeInSec: 0,
+        };
+        const next = [...prev.audioClips];
+        next.splice(idx, 1, partA, partB);
+        setSelectedAudioId(partB.id);
+        return { ...prev, audioClips: next };
+      });
+    },
+    [isPlaying, currentTime, commitProjectChange]
+  );
+
+  const handleDuplicateAudioClip = useCallback(
+    (id: string) => {
+      commitProjectChange((prev) => {
+        const orig = prev.audioClips.find((a) => a.id === id);
+        if (!orig) return prev;
+        const copy: AudioTrackClip = {
+          ...orig,
+          id: `aud-${Date.now()}`,
+          title: `${orig.title} (Copy)`,
+          startTimeSec: Number((orig.startTimeSec + orig.durationSec + 0.3).toFixed(1)),
+        };
+        setSelectedAudioId(copy.id);
+        return { ...prev, audioClips: [...prev.audioClips, copy] };
+      });
+    },
+    [commitProjectChange]
+  );
+
   const handleDeleteAudioClip = useCallback(
     (id: string) => {
+      if (selectedAudioId === id) setSelectedAudioId(null);
       commitProjectChange((prev) => ({
         ...prev,
         audioClips: prev.audioClips.filter((a) => a.id !== id),
+      }));
+    },
+    [selectedAudioId, commitProjectChange]
+  );
+
+  const handleAddMarkerAtPlayhead = useCallback(() => {
+    const activeT = isPlaying ? playheadBus.get() : currentTime;
+    const snappedTime = Number(activeT.toFixed(1));
+    commitProjectChange((prev) => {
+      const existing = prev.markers ?? [];
+      return {
+        ...prev,
+        markers: [
+          ...existing,
+          {
+            id: `mk-${Date.now()}`,
+            timeSec: snappedTime,
+            label: `M${existing.length + 1}`,
+          },
+        ],
+      };
+    });
+  }, [isPlaying, currentTime, commitProjectChange]);
+
+  const handleDeleteMarker = useCallback(
+    (id: string) => {
+      commitProjectChange((prev) => ({
+        ...prev,
+        markers: (prev.markers ?? []).filter((m) => m.id !== id),
       }));
     },
     [commitProjectChange]
@@ -365,6 +571,27 @@ export default function App() {
     [commitProjectChange]
   );
 
+  const handleAddSubtitlesBatch = useCallback(
+    (cues: SubtitleCue[]) => {
+      if (cues.length === 0) return;
+      commitProjectChange((prev) => ({
+        ...prev,
+        subtitles: [...prev.subtitles, ...cues],
+      }));
+    },
+    [commitProjectChange]
+  );
+
+  const handleReplaceSubtitles = useCallback(
+    (cues: SubtitleCue[]) => {
+      commitProjectChange((prev) => ({
+        ...prev,
+        subtitles: cues,
+      }));
+    },
+    [commitProjectChange]
+  );
+
   const handleUpdateSubtitle = useCallback(
     (id: string, patch: Partial<SubtitleCue>) => {
       commitProjectChange(
@@ -378,14 +605,54 @@ export default function App() {
     [commitProjectChange]
   );
 
+  const handleMoveSubtitle = useCallback(
+    (id: string, startTimeSec: number) => {
+      commitProjectChange(
+        (prev) => ({
+          ...prev,
+          subtitles: prev.subtitles.map((s) => {
+            if (s.id !== id) return s;
+            const dur = Math.max(0.5, s.endTimeSec - s.startTimeSec);
+            const cleanStart = Math.max(0, Number(startTimeSec.toFixed(1)));
+            return {
+              ...s,
+              startTimeSec: cleanStart,
+              endTimeSec: Number((cleanStart + dur).toFixed(1)),
+            };
+          }),
+        }),
+        600
+      );
+    },
+    [commitProjectChange]
+  );
+
+  const handleResizeSubtitle = useCallback(
+    (id: string, endTimeSec: number) => {
+      commitProjectChange(
+        (prev) => ({
+          ...prev,
+          subtitles: prev.subtitles.map((s) =>
+            s.id === id
+              ? { ...s, endTimeSec: Math.max(Number((s.startTimeSec + 0.5).toFixed(1)), Number(endTimeSec.toFixed(1))) }
+              : s
+          ),
+        }),
+        600
+      );
+    },
+    [commitProjectChange]
+  );
+
   const handleDeleteSubtitle = useCallback(
     (id: string) => {
+      if (selectedSubtitleId === id) setSelectedSubtitleId(null);
       commitProjectChange((prev) => ({
         ...prev,
         subtitles: prev.subtitles.filter((s) => s.id !== id),
       }));
     },
-    [commitProjectChange]
+    [selectedSubtitleId, commitProjectChange]
   );
 
   const handleSyncSubtitlesFromShots = useCallback(() => {
@@ -415,14 +682,22 @@ export default function App() {
   }, [commitProjectChange]);
 
   const handleApplyBreakdown = useCallback(
-    (title: string, newClips: ShotClip[], newSubs: SubtitleCue[]) => {
+    (
+      title: string,
+      newClips: ShotClip[],
+      newSubs: SubtitleCue[],
+      characterBible?: string,
+      newAudioClips?: AudioTrackClip[]
+    ) => {
       setIsPlaying(false);
       setCurrentTime(0);
       commitProjectChange((prev) => ({
         ...prev,
         title,
+        characterBible: characterBible ?? prev.characterBible,
         clips: newClips,
         subtitles: newSubs,
+        audioClips: newAudioClips ?? prev.audioClips,
       }));
       setSelectedClipId(newClips[0]?.id ?? null);
       setActiveTab('timeline');
@@ -443,7 +718,7 @@ export default function App() {
         ? analysis.recommendedLut
         : 'angkor_amber';
       const baseGrade = LUT_PRESETS[lutKey].grade;
-      const validTransitions: TransitionType[] = ['cut', 'crossfade', 'dip_black', 'wipe_left'];
+      const validTransitions: TransitionType[] = ['cut', 'crossfade', 'dip_black', 'wipe_left', 'slide_left'];
 
       commitProjectChange((prev) => ({
         ...prev,
@@ -495,6 +770,25 @@ export default function App() {
       if (e.code === 'Space') {
         e.preventDefault();
         setIsPlaying((p) => !p);
+      } else if (e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setIsPlaying(false);
+        setPlaybackSpeed(1);
+      } else if (e.key.toLowerCase() === 'l') {
+        e.preventDefault();
+        if (!isPlaying) {
+          setPlaybackSpeed(1);
+          setIsPlaying(true);
+        } else {
+          setPlaybackSpeed((s) => (s === 1 ? 1.5 : s === 1.5 ? 2 : 1));
+        }
+      } else if (e.key.toLowerCase() === 'j') {
+        e.preventDefault();
+        setIsPlaying(false);
+        setCurrentTime((t) => Math.max(0, t - 2));
+      } else if (e.key.toLowerCase() === 'm') {
+        e.preventDefault();
+        handleAddMarkerAtPlayhead();
       } else if (e.key.toLowerCase() === 's') {
         e.preventDefault();
         handleSplitAtPlayhead();
@@ -504,6 +798,15 @@ export default function App() {
       } else if (e.key === 'ArrowRight') {
         e.preventDefault();
         setCurrentTime((t) => Math.min(totalDuration, t + 1 / project.fps));
+      } else if (e.key === 'Delete' || e.key === 'Backspace') {
+        e.preventDefault();
+        if (selectedAudioId) {
+          handleDeleteAudioClip(selectedAudioId);
+        } else if (selectedSubtitleId) {
+          handleDeleteSubtitle(selectedSubtitleId);
+        } else if (selectedClipId && project.clips.length > 1) {
+          handleDeleteClip(selectedClipId);
+        }
       }
     };
 
@@ -512,9 +815,18 @@ export default function App() {
   }, [
     activeTab,
     exportOpen,
+    isPlaying,
     project.fps,
+    project.clips.length,
     totalDuration,
+    selectedAudioId,
+    selectedSubtitleId,
+    selectedClipId,
     handleSplitAtPlayhead,
+    handleAddMarkerAtPlayhead,
+    handleDeleteAudioClip,
+    handleDeleteSubtitle,
+    handleDeleteClip,
     handleUndo,
     handleRedo,
   ]);
@@ -532,6 +844,7 @@ export default function App() {
           setExportOpen(true);
         }}
         language={language}
+        projectTitle={project.title}
       />
 
       {activeTab === 'timeline' && (
@@ -545,6 +858,7 @@ export default function App() {
               onAddAudioClip={handleAddAudioClip}
               onSetAmbientScore={handleSetAmbientScore}
               onAddSubtitle={handleAddSubtitle}
+              onAddSubtitlesBatch={handleAddSubtitlesBatch}
             />
 
             <CinemaMonitor
@@ -553,16 +867,36 @@ export default function App() {
               audioClips={project.audioClips}
               subtitles={project.subtitles}
               aspectRatio={project.aspectRatio}
+              captionStyle={project.captionStyle ?? 'cinema_box'}
+              captionConfig={project.captionConfig}
               fps={project.fps}
               currentTime={currentTime}
               isPlaying={isPlaying}
+              playbackSpeed={playbackSpeed}
               isMuted={isMuted}
+              muteA1={muteA1}
+              muteA2={muteA2}
+              hideTitles={hideTitles}
+              hideSubs={hideSubs}
               showGuides={showGuides}
+              brandOverlay={project.brandOverlay}
               language={language}
               onTimeUpdate={setCurrentTime}
               onTogglePlay={() => setIsPlaying((p) => !p)}
+              onChangePlaybackSpeed={setPlaybackSpeed}
+              onChangeFps={(nextFps) =>
+                commitProjectChange((prev) => ({ ...prev, fps: nextFps }))
+              }
               onToggleMute={() => setIsMuted((m) => !m)}
               onToggleGuides={() => setShowGuides((g) => !g)}
+              onToggleBrandOverlay={() =>
+                commitProjectChange((prev) => ({
+                  ...prev,
+                  brandOverlay: prev.brandOverlay
+                    ? { ...prev.brandOverlay, enabled: !prev.brandOverlay.enabled }
+                    : undefined,
+                }))
+              }
               onChangeAspectRatio={(ratio: AspectRatioMode) =>
                 commitProjectChange((prev) => ({ ...prev, aspectRatio: ratio }))
               }
@@ -575,17 +909,35 @@ export default function App() {
 
             <InspectorPanel
               clip={selectedWindow?.clip ?? null}
+              selectedAudioClip={selectedAudioClip}
+              selectedSubtitleId={selectedSubtitleId}
               clipStartTime={selectedWindow?.startSec ?? 0}
               currentTime={currentTime}
               subtitles={project.subtitles}
+              captionStyle={project.captionStyle ?? 'cinema_box'}
+              captionConfig={project.captionConfig}
               language={language}
               onUpdateClip={handleUpdateClip}
+              onUpdateAudioClip={handleUpdateAudioClip}
+              onSplitAudioAtPlayhead={handleSplitAudioAtPlayhead}
+              onDuplicateAudioClip={handleDuplicateAudioClip}
+              onClearAudioSelection={() => setSelectedAudioId(null)}
               onApplyGradeToAll={handleApplyGradeToAll}
               onAddAudioClip={handleAddAudioClip}
               onAddSubtitle={handleAddSubtitle}
+              onAddSubtitlesBatch={handleAddSubtitlesBatch}
+              onReplaceSubtitles={handleReplaceSubtitles}
               onUpdateSubtitle={handleUpdateSubtitle}
               onDeleteSubtitle={handleDeleteSubtitle}
+              onSelectSubtitle={setSelectedSubtitleId}
               onSyncSubtitlesFromShots={handleSyncSubtitlesFromShots}
+              onChangeCaptionStyle={(style: CaptionStyle) =>
+                commitProjectChange((prev) => ({ ...prev, captionStyle: style }))
+              }
+              onChangeCaptionConfig={(cfg: CaptionStyleConfig) =>
+                commitProjectChange((prev) => ({ ...prev, captionConfig: cfg }))
+              }
+              onSeek={(t) => setCurrentTime(t)}
             />
           </div>
 
@@ -593,19 +945,50 @@ export default function App() {
             clips={project.clips}
             audioClips={project.audioClips}
             subtitles={project.subtitles}
+            markers={project.markers ?? []}
             selectedClipId={selectedWindow?.clip.id ?? null}
+            selectedAudioId={selectedAudioId}
+            selectedSubtitleId={selectedSubtitleId}
             currentTime={currentTime}
             language={language}
             canUndo={past.length > 0}
             canRedo={future.length > 0}
-            onSelectClip={setSelectedClipId}
+            muteA1={muteA1}
+            muteA2={muteA2}
+            hideTitles={hideTitles}
+            hideSubs={hideSubs}
+            onToggleMuteA1={() => setMuteA1((v) => !v)}
+            onToggleMuteA2={() => setMuteA2((v) => !v)}
+            onToggleHideTitles={() => setHideTitles((v) => !v)}
+            onToggleHideSubs={() => setHideSubs((v) => !v)}
+            onSelectClip={(id) => {
+              setSelectedSubtitleId(null);
+              setSelectedClipId(id);
+            }}
+            onSelectAudio={(id) => {
+              if (id) setSelectedSubtitleId(null);
+              setSelectedAudioId(id);
+            }}
+            onSelectSubtitle={(id) => {
+              setSelectedAudioId(null);
+              setSelectedSubtitleId(id);
+            }}
             onSeek={(t) => setCurrentTime(t)}
             onSplitAtPlayhead={handleSplitAtPlayhead}
             onDuplicateClip={handleDuplicateClip}
             onDeleteClip={handleDeleteClip}
             onMoveClip={handleMoveClip}
+            onReorderClip={handleReorderClip}
             onResizeClip={handleResizeClip}
+            onTrimClipStart={handleTrimClipStart}
+            onMoveAudioClip={handleMoveAudioClip}
+            onResizeAudioClip={handleResizeAudioClip}
             onDeleteAudioClip={handleDeleteAudioClip}
+            onMoveSubtitle={handleMoveSubtitle}
+            onResizeSubtitle={handleResizeSubtitle}
+            onAddMarkerAtPlayhead={handleAddMarkerAtPlayhead}
+            onDeleteMarker={handleDeleteMarker}
+            onUpdateClip={handleUpdateClip}
             onUndo={handleUndo}
             onRedo={handleRedo}
             onResetProject={handleResetProject}
@@ -616,6 +999,7 @@ export default function App() {
       {activeTab === 'screenplay' && (
         <ScreenplayView
           language={language}
+          aspectRatio={project.aspectRatio}
           onApplyBreakdown={handleApplyBreakdown}
         />
       )}
@@ -623,6 +1007,8 @@ export default function App() {
       {activeTab === 'storyboard' && (
         <StoryboardView
           clips={project.clips}
+          aspectRatio={project.aspectRatio}
+          characterBible={project.characterBible}
           language={language}
           credits={credits}
           onUpdateClip={handleUpdateClip}
@@ -636,6 +1022,23 @@ export default function App() {
             setCredits((prev) => ({ ...prev, ...patch }))
           }
           onGoToModels={() => setActiveTab('models')}
+        />
+      )}
+
+      {activeTab === 'marketing' && (
+        <MarketingStudioView
+          language={language}
+          project={project}
+          onApplyBreakdown={handleApplyBreakdown}
+          onAddShot={handleAddShot}
+          onUpdateClip={handleUpdateClip}
+          onChangeAspectRatio={(ratio: AspectRatioMode) =>
+            commitProjectChange((prev) => ({ ...prev, aspectRatio: ratio }))
+          }
+          onUpdateBrandOverlay={(overlay: BrandOverlayConfig) =>
+            commitProjectChange((prev) => ({ ...prev, brandOverlay: overlay }))
+          }
+          onGoToTimeline={() => setActiveTab('timeline')}
         />
       )}
 
@@ -750,6 +1153,7 @@ export default function App() {
           onClose={() => setProjectManagerOpen(false)}
         />
       )}
+      <OfflineIndicator language={language} />
     </div>
   );
 }

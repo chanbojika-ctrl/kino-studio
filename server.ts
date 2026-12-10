@@ -3,6 +3,7 @@ dotenv.config();
 
 import express from 'express';
 import fs from 'fs';
+import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, Type } from '@google/genai';
@@ -52,6 +53,17 @@ function formatApiError(err: unknown): { status: number; error: string } {
   };
 }
 
+const KHMER_ORTHOGRAPHY_RULE = `When outputting Khmer text, strictly follow the official Khmer Dictionary (វចនានុក្រមខ្មែរ សម្ដេចព្រះសង្ឃរាជ ជួន ណាត / National Institute of Khmer Language) orthography rules:
+- Use subscript ដ (្ដ) instead of ត (្ត) in words such as: កណ្ដាល, ស្ដាប់, ស្ដាំ, ស្ដារ, ចាប់ផ្ដើម, ផ្ដល់, ផ្ដេក, បណ្ដាល, បណ្ដាញ, សម្ដេច, អណ្ដាត.
+- Use standard Chuon Nath spellings: បំប្លែង (not បម្លែង), រចនាបថ (not រចនាប័ទ្ម), កម្រិត (not កំរិត), សំឡេង (not សំលេង), ឱ្យ (not អោយ), តុល្យភាព, អក្ខរាវិរុទ្ធ, ផ្ទាល់ខ្លួន.
+- Ensure proper Khmer Unicode consonant-subscript (ជើងអក្សរ) and vowel ordering without stray spaces inside words.`;
+
+const LIVE_ACTION_HUMAN_CINEMA_RULE = `Production Realism Standard (Live-Action Human Cinema):
+- Write as authentic LIVE-ACTION FILM performed by REAL HUMAN ACTORS on real physical sets/locations (never 3D CGI, never animation, never cartoon, never stylized plastic AI faces).
+- For Khmer Live-Action Cinema: cast real Cambodian human actors with authentic Southeast Asian features, natural skin pores, candid micro-expressions, sweat/wind in hair, realistic local wardrobe (cotton/silk krama, linen shirts, everyday Cambodian attire), and grounded real-world locations in Cambodia (stilt houses, golden rice paddies, wet Phnom Penh streets, mossy temple courtyards, local cafés).
+- Write Khmer dialogue that sounds natural, heartfelt, and idiomatic to real Cambodian speech—not stiff literal translation.
+- Every imagePrompt (Nano Banana 2) and videoPrompt (Google Flow / Veo) MUST explicitly state "Live-action 35mm cinema photograph / footage, real human Cambodian actors, natural skin texture, ARRI Alexa / Cooke Anamorphic optics, practical lighting, realistic motion physics, no CGI, no animation, no 3D render".`;
+
 app.get('/api/health', (_req, res) => {
   res.json({ ok: true, hasKey: Boolean(process.env.GEMINI_API_KEY) });
 });
@@ -78,7 +90,7 @@ Help the filmmaker with:
 - Camera blocking, focal lengths, lighting ratios, and color grading notes
 - Writing compelling scene dialogue, voiceovers, and Flow / Veo / Nano Banana 2 visual prompts
 - Editing rhythm and sound design cues
-
+${language === 'en' ? '' : `\n${KHMER_ORTHOGRAPHY_RULE}\n`}
 Active project context:
 ${projectContext || 'No active project metadata supplied.'}`;
 
@@ -133,7 +145,7 @@ Clips:
 ${clips.map((c, i) => `${i + 1}. id="${c.id}" | ${c.title} | ${c.durationSec}s | ${c.shotSize} | ${c.cameraMove}`).join('\n')}`,
       config: {
         systemInstruction:
-          'You are an Academy Award-caliber Film Editor & Colorist. Return concise pacing feedback, a recommended LUT preset, and adjusted shot durations (between 2.5 and 10 seconds) to sharpen dramatic rhythm.',
+          `You are an Academy Award-caliber Film Editor & Colorist. Return concise pacing feedback, a recommended LUT preset, and adjusted shot durations (between 2.5 and 10 seconds) to sharpen dramatic rhythm.\n${KHMER_ORTHOGRAPHY_RULE}`,
         responseMimeType: 'application/json',
         responseSchema: {
           type: Type.OBJECT,
@@ -170,16 +182,92 @@ ${clips.map((c, i) => `${i + 1}. id="${c.id}" | ${c.title} | ${c.durationSec}s |
   }
 });
 
+app.post('/api/screenplay/expand-idea', async (req, res) => {
+  try {
+    if (!process.env.GEMINI_API_KEY) {
+      return res.status(400).json({ error: 'GEMINI_API_KEY is not configured in Settings > Secrets.' });
+    }
+
+    const { seedIdea, genre, visualStyle, tone, productionMode, language } = req.body as {
+      seedIdea: string;
+      genre?: string;
+      visualStyle?: string;
+      tone?: string;
+      productionMode?: 'khmer_live_action' | 'documentary' | 'global_live_action';
+      language?: 'km' | 'en';
+    };
+
+    if (!seedIdea?.trim()) {
+      return res.status(400).json({ error: 'Please enter a short film idea first.' });
+    }
+
+    const prodContext =
+      productionMode === 'documentary'
+        ? 'Real observational live-action documentary filmed on location in Cambodia with real everyday people.'
+        : productionMode === 'global_live_action'
+        ? 'International live-action feature film performed by real human actors on physical locations.'
+        : 'Authentic Cambodian / Khmer live-action feature film performed by real Cambodian human actors on real Cambodian locations.';
+
+    const response = await ai.models.generateContent({
+      model: 'gemini-4-hydrogen',
+      contents: `Expand this short film concept into a rich, vivid LIVE-ACTION screenplay premise (3-4 dramatic sentences focused on real human emotion, physical conflict, and realistic scenes) plus a consistent English Real-Actor Character & Wardrobe Continuity Anchor for live-action photography.
+
+Production Format: ${prodContext}
+Seed Idea: ${seedIdea.trim()}
+Genre: ${genre || 'Cinema Mystery Drama'}
+Visual Style: ${visualStyle || 'ARRI Alexa 35mm Live-Action Film'}
+Tone: ${tone || 'Atmospheric & Poetic'}
+Output language for expandedPremise & themeNote: ${language === 'en' ? 'English' : 'Khmer (natural cinematic Khmer speech and storytelling)'}.
+Output language for characterBible: English (concise real human actor casting description: ethnicity/Cambodian features, realistic age, natural hair, specific everyday wardrobe, and signature physical prop—explicitly live-action photographic realism, zero CGI).`,
+      config: {
+        systemInstruction: `You are an award-winning Cambodian & International Live-Action Film Director and Screenwriter.\n${KHMER_ORTHOGRAPHY_RULE}\n${LIVE_ACTION_HUMAN_CINEMA_RULE}`,
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            expandedPremise: { type: Type.STRING },
+            characterBible: { type: Type.STRING },
+            themeNote: { type: Type.STRING },
+          },
+        },
+      },
+    });
+
+    const parsed = JSON.parse((response.text ?? '{}').trim());
+    res.json(parsed);
+  } catch (err) {
+    const formatted = formatApiError(err);
+    res.status(formatted.status).json({ error: formatted.error });
+  }
+});
+
 app.post('/api/screenplay/breakdown', async (req, res) => {
   try {
     if (!process.env.GEMINI_API_KEY) {
       return res.status(400).json({ error: 'GEMINI_API_KEY is not configured in Settings > Secrets.' });
     }
 
-    const { premise, genre, shotCount, language } = req.body as {
+    const {
+      premise,
+      genre,
+      visualStyle,
+      tone,
+      productionMode,
+      characterBible,
+      aspectRatio,
+      shotCount,
+      targetEngine,
+      language,
+    } = req.body as {
       premise: string;
       genre: string;
+      visualStyle?: string;
+      tone?: string;
+      productionMode?: 'khmer_live_action' | 'documentary' | 'global_live_action';
+      characterBible?: string;
+      aspectRatio?: string;
       shotCount: number;
+      targetEngine?: 'dual' | 'video' | 'image';
       language?: 'km' | 'en';
     };
 
@@ -187,25 +275,46 @@ app.post('/api/screenplay/breakdown', async (req, res) => {
       return res.status(400).json({ error: 'Please provide a story premise or script excerpt.' });
     }
 
-    const count = Math.min(Math.max(Number(shotCount) || 5, 3), 8);
+    const count = Math.min(Math.max(Number(shotCount) || 6, 3), 10);
+    const formatNote =
+      productionMode === 'documentary'
+        ? 'Live-Action Observational Documentary in Cambodia with real non-fiction subjects, handheld 35mm realism, natural ambient light.'
+        : productionMode === 'global_live_action'
+        ? 'Live-Action International Cinema performed by real human actors on physical locations, photographed on 35mm / ARRI Alexa.'
+        : 'Authentic Khmer Live-Action Feature Film performed by REAL CAMBODIAN HUMAN ACTORS on real physical Cambodian locations (zero CGI, zero animation).';
 
     const response = await ai.models.generateContent({
       model: 'gemini-4-hydrogen',
-      contents: `Create a high-end film production breakdown for this premise in the "${genre}" genre with exactly ${count} shots.
+      contents: `Create a master LIVE-ACTION screenplay & directorial prompt breakdown for this premise in the "${genre}" genre with exactly ${count} shots forming a cohesive human dramatic arc (Setup -> Rising Tension -> Emotional Climax -> Resolution).
+
+Production Realism Mode: ${formatNote}
 Premise / Script Input:
 ${premise.trim()}
 
-Language preference for titles, sluglines, action, and dialogue: ${language === 'en' ? 'English' : 'Khmer (with English cinema camera/lighting terms)'}.
-Keep visualPrompt in vivid, photographic English suitable for image/video generation models (describing subject, lighting, lens, camera angle, and mood).`,
+Visual Cinematography Style: ${visualStyle || 'ARRI Alexa 35mm Live-Action Film'}
+Emotional Tone & Pacing: ${tone || 'Atmospheric & Dramatic'}
+Aspect Ratio: ${aspectRatio || '2.39:1'}
+Primary Prompt Target: ${targetEngine || 'dual'}
+Real-Actor Continuity Input: ${characterBible?.trim() || 'Cast real Cambodian human actors with realistic age, natural skin, authentic everyday wardrobe, and physical props, enforcing identical actor appearance across every shot.'}
+
+Language preference for projectTitle, logline, themeNote, castProfile, shot titles, actionDirection, actingDirection, and dialogue: ${language === 'en' ? 'English' : 'Natural Spoken Khmer (with standard English screenplay scene tags like EXT./INT., lens mm)'}.
+Keep slugline in classic live-action screenplay format (e.g. EXT. BATTAMBANG RICE FIELD - DAWN).
+Every imagePrompt (Nano Banana 2) and videoPrompt (Google Flow / Veo) MUST describe REAL HUMAN ACTORS in live-action photography with natural skin texture, physical camera optics, natural lighting, realistic human body movement, and explicitly avoid any CGI/3D/anime look.`,
       config: {
         systemInstruction:
-          'You are an Academy-level Film Director and 1st Assistant Director creating a structured production shot list and screenplay breakdown.',
+          `You are an Academy-level Live-Action Film Director, Screenwriter, and Flow/Veo Prompt Architect specializing in authentic Khmer human-acted cinema.\n${KHMER_ORTHOGRAPHY_RULE}\n${LIVE_ACTION_HUMAN_CINEMA_RULE}`,
         responseMimeType: 'application/json',
         responseSchema: {
           type: Type.OBJECT,
           properties: {
             projectTitle: { type: Type.STRING, description: 'Cinematic film title' },
             logline: { type: Type.STRING, description: 'One-sentence dramatic logline' },
+            themeNote: { type: Type.STRING, description: 'Core thematic & human emotion note' },
+            castProfile: { type: Type.STRING, description: 'Real-actor casting & performance overview (who acts in the film and their emotional arc)' },
+            characterContinuity: {
+              type: Type.STRING,
+              description: 'Consistent English real-actor appearance, Cambodian features, wardrobe, and physical props echoed across shot prompts',
+            },
             suggestedLut: {
               type: Type.STRING,
               description: 'One of: rec709, angkor_amber, noir_mono, teal_orange, kodak_2383, bleach_bypass',
@@ -215,18 +324,24 @@ Keep visualPrompt in vivid, photographic English suitable for image/video genera
               items: {
                 type: Type.OBJECT,
                 properties: {
+                  actBeat: { type: Type.STRING, description: 'One of: Setup, Rising, Climax, Resolution' },
                   title: { type: Type.STRING, description: 'Short shot title' },
-                  slugline: { type: Type.STRING, description: 'Scene heading e.g. EXT. ANCIENT SANCTUARY - DAWN' },
+                  slugline: { type: Type.STRING, description: 'Scene heading e.g. EXT. VILLAGE WOODEN HOUSE - MORNING' },
                   shotSize: { type: Type.STRING, description: 'e.g. EWS, WS, MS, MCU, CU, ECU' },
-                  lens: { type: Type.STRING, description: 'e.g. 24mm f/2.0, 35mm Anamorphic, 50mm Prime, 85mm' },
+                  lens: { type: Type.STRING, description: 'e.g. 24mm f/2.0, 35mm Cooke Anamorphic, 50mm Prime, 85mm' },
                   cameraMove: {
                     type: Type.STRING,
                     description: 'One of: dolly_in, dolly_out, pan_left, pan_right, handheld, static',
                   },
-                  lighting: { type: Type.STRING, description: 'Key/rim lighting and atmosphere note' },
+                  lighting: { type: Type.STRING, description: 'Practical / natural key-rim lighting ratio and atmosphere' },
+                  soundCue: { type: Type.STRING, description: 'Real-world location foley / acoustic score cue' },
+                  actionDirection: { type: Type.STRING, description: 'Live-action screenplay action line describing physical blocking on set' },
+                  actingDirection: { type: Type.STRING, description: 'Directing note for the real human actor: facial micro-expression, breath, eye line, gesture' },
                   durationSec: { type: Type.NUMBER, description: 'Recommended shot duration between 3 and 10 seconds' },
-                  dialogue: { type: Type.STRING, description: 'Voiceover or character dialogue line for this shot' },
-                  visualPrompt: { type: Type.STRING, description: 'Detailed cinema prompt in English for Flow / Nano Banana 2 / Veo' },
+                  dialogue: { type: Type.STRING, description: 'Natural spoken dialogue or voiceover line (empty string if silent acting beat)' },
+                  imagePrompt: { type: Type.STRING, description: 'Photorealistic live-action 35mm film still prompt for Nano Banana 2 featuring real human actor, natural skin, authentic location, lens, practical lighting, no CGI' },
+                  videoPrompt: { type: Type.STRING, description: 'Photorealistic live-action motion prompt for Google Flow / Veo featuring real human actor performance, natural physics, camera movement, ambient wind/light, no CGI' },
+                  visualPrompt: { type: Type.STRING, description: 'Master combined live-action Flow prompt in English' },
                 },
               },
             },
@@ -248,27 +363,50 @@ app.post('/api/prompt/enhance', async (req, res) => {
     if (!process.env.GEMINI_API_KEY) {
       return res.status(400).json({ error: 'GEMINI_API_KEY is not configured in Settings > Secrets.' });
     }
-    const { rawPrompt, shotSize, lens, cameraMove, lighting } = req.body as {
+    const {
+      rawPrompt,
+      shotSize,
+      lens,
+      cameraMove,
+      lighting,
+      characterBible,
+      visualStyle,
+      targetEngine,
+    } = req.body as {
       rawPrompt: string;
       shotSize?: string;
       lens?: string;
       cameraMove?: string;
       lighting?: string;
+      characterBible?: string;
+      visualStyle?: string;
+      targetEngine?: 'video' | 'image' | 'hybrid';
     };
 
     if (!rawPrompt?.trim()) {
       return res.status(400).json({ error: 'Prompt text is required.' });
     }
 
+    const modeHint =
+      targetEngine === 'image'
+        ? 'Optimize for Nano Banana 2 (Gemini 3.1 Flash Image): focus on photographic framing, optical depth of field, skin/material micro-texture, lighting ratio, and static composition.'
+        : targetEngine === 'video'
+        ? 'Optimize for Google Flow / Veo video generation: emphasize temporal continuity, subject motion choreography, camera speed/trajectory, atmospheric particles, and natural motion physics.'
+        : 'Optimize as a master Flow prompt usable for both keyframe generation and cinematic video synthesis.';
+
     const response = await ai.models.generateContent({
       model: 'gemini-4-hydrogen',
-      contents: `Upgrade this film shot idea into a single crisp, production-grade cinematography prompt in English for Google Flow (Veo / Nano Banana 2). Include framing, lens character, lighting quality, texture, and motion.
+      contents: `Upgrade this film shot idea into a single crisp, photorealistic LIVE-ACTION 35mm cinematography prompt in English for Google Flow.
+${modeHint}
+Realism mandate: Must depict real human actors on real physical locations, natural unretouched skin texture, authentic lens depth of field, and realistic physics—strictly NO CGI, NO 3D render, NO animation, NO plastic skin.
 Base idea: ${rawPrompt}
 Shot size: ${shotSize || 'Medium Shot'}
 Lens: ${lens || '35mm Anamorphic'}
 Camera movement: ${cameraMove || 'Slow Dolly In'}
-Lighting: ${lighting || 'Natural chiaroscuro'}
-Return ONLY the refined prompt string with no quotes or preamble.`,
+Lighting: ${lighting || 'Natural practical chiaroscuro'}
+Visual style: ${visualStyle || 'Live-action 35mm film, ARRI Alexa, real human actors'}
+${characterBible?.trim() ? `Real-actor continuity anchor (preserve accurately): ${characterBible.trim()}` : ''}
+Return ONLY the refined prompt string with no quotes, labels, or preamble.`,
     });
 
     res.json({ enhancedPrompt: (response.text ?? rawPrompt).trim() });
@@ -288,6 +426,7 @@ app.post('/api/audio/tts', async (req, res) => {
       text,
       style,
       voiceName,
+      useVoiceDesign,
       speakerA,
       speakerB,
       voiceA,
@@ -295,10 +434,11 @@ app.post('/api/audio/tts', async (req, res) => {
       lineA,
       lineB,
     } = req.body as {
-      mode: 'single' | 'dialogue';
+      mode?: 'single' | 'dialogue';
       text?: string;
       style?: string;
       voiceName?: string;
+      useVoiceDesign?: boolean;
       speakerA?: string;
       speakerB?: string;
       voiceA?: string;
@@ -373,8 +513,9 @@ app.post('/api/audio/tts', async (req, res) => {
       return res.status(400).json({ error: 'Voiceover text is required.' });
     }
 
+    const ttsModel = useVoiceDesign ? 'gemini-3.8-flash-tts' : 'gemini-3.8-flash-lite-tts';
     const response = await ttsAi.models.generateContent({
-      model: 'gemini-3.8-flash-lite-tts',
+      model: ttsModel,
       contents: [
         {
           role: 'user',
@@ -413,6 +554,120 @@ app.post('/api/audio/tts', async (req, res) => {
   }
 });
 
+app.post('/api/audio/voice-clone', async (req, res) => {
+  try {
+    if (!process.env.GEMINI_API_KEY) {
+      return res.status(400).json({ error: 'GEMINI_API_KEY is not configured in Settings > Secrets.' });
+    }
+    const { base64Audio, mimeType, profileName, referenceNotes, language } = req.body as {
+      base64Audio: string;
+      mimeType: string;
+      profileName?: string;
+      referenceNotes?: string;
+      language?: 'km' | 'en';
+    };
+
+    if (!base64Audio || !mimeType) {
+      return res.status(400).json({ error: 'Audio sample (base64Audio + mimeType) is required to clone a voice.' });
+    }
+
+    const response = await ai.models.generateContent({
+      model: 'gemini-4-hydrogen',
+      contents: {
+        parts: [
+          {
+            inlineData: {
+              mimeType,
+              data: base64Audio,
+            },
+          },
+          {
+            text: `Listen carefully to the primary speaker in this audio sample (which may be a Cambodian actor, comedian, host, singer, or user's own voice).
+Perform a forensic vocal casting and Voice Design profile extraction so an AI TTS Voice Design model can accurately emulate this exact vocal persona.
+
+User label: "${profileName || ''}"
+Extra character/actor notes: "${referenceNotes || ''}"
+Preferred UI language: ${language === 'en' ? 'English' : 'Khmer'}
+
+Analyze:
+1. Vocal timbre & gender/age register -> choose the closest matchedBaseVoice ONLY from: ["Charon", "Kore", "Fenrir", "Puck", "Zephyr"].
+   - Charon: deep warm baritone, authoritative or cinematic hero
+   - Kore: expressive warm female, emotional or soft dramatic lead
+   - Fenrir: crisp energetic male, commercial punch or gritty action
+   - Puck: bright playful animated tone, comedy or youthful creator
+   - Zephyr: smooth gentle melodic/calm tone, refined host or poetic voice
+2. Rich "voiceDesignStyle" (35-65 words in English) instructing Voice Design TTS on exact vocal color, resonance, breathiness or grit, speech rhythm, Cambodian intonation habits, comedic or emotional pauses, and microphone closeness.
+3. "pitchShiftSemitones": subtle acoustic shift between -3.5 and 3.5 to match the sample's pitch center.
+4. "speakingRate": natural cadence factor between 0.85 and 1.18.
+5. "suggestedNameKm" and "suggestedNameEn": concise profile name (incorporate user label if provided).
+6. "summaryKm" and "summaryEn": 1 short sentence describing the cloned voice characteristics.
+
+${KHMER_ORTHOGRAPHY_RULE}`,
+          },
+        ],
+      },
+      config: {
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            suggestedNameKm: { type: Type.STRING },
+            suggestedNameEn: { type: Type.STRING },
+            matchedBaseVoice: { type: Type.STRING },
+            voiceDesignStyle: { type: Type.STRING },
+            pitchShiftSemitones: { type: Type.NUMBER },
+            speakingRate: { type: Type.NUMBER },
+            summaryKm: { type: Type.STRING },
+            summaryEn: { type: Type.STRING },
+          },
+          required: [
+            'suggestedNameKm',
+            'suggestedNameEn',
+            'matchedBaseVoice',
+            'voiceDesignStyle',
+            'pitchShiftSemitones',
+            'speakingRate',
+            'summaryKm',
+            'summaryEn',
+          ],
+        },
+      },
+    });
+
+    const parsed = JSON.parse(response.text || '{}') as {
+      suggestedNameKm?: string;
+      suggestedNameEn?: string;
+      matchedBaseVoice?: string;
+      voiceDesignStyle?: string;
+      pitchShiftSemitones?: number;
+      speakingRate?: number;
+      summaryKm?: string;
+      summaryEn?: string;
+    };
+
+    const allowedVoices = ['Charon', 'Kore', 'Fenrir', 'Puck', 'Zephyr'];
+    const matchedBaseVoice = allowedVoices.includes(parsed.matchedBaseVoice || '')
+      ? (parsed.matchedBaseVoice as 'Charon' | 'Kore' | 'Fenrir' | 'Puck' | 'Zephyr')
+      : 'Charon';
+
+    res.json({
+      suggestedNameKm: (profileName?.trim() || parsed.suggestedNameKm || 'សំឡេង Clone ថ្មី').slice(0, 60),
+      suggestedNameEn: (profileName?.trim() || parsed.suggestedNameEn || 'Custom Cloned Voice').slice(0, 60),
+      matchedBaseVoice,
+      voiceDesignStyle:
+        parsed.voiceDesignStyle ||
+        'Natural expressive Cambodian speaker with authentic conversational cadence and clear studio presence',
+      pitchShiftSemitones: Math.max(-3.5, Math.min(3.5, Number(parsed.pitchShiftSemitones) || 0)),
+      speakingRate: Math.max(0.85, Math.min(1.18, Number(parsed.speakingRate) || 1)),
+      summaryKm: parsed.summaryKm || 'សំឡេង Clone ផ្ទាល់ខ្លួនតាមគំរូដើម',
+      summaryEn: parsed.summaryEn || 'Custom cloned vocal profile from reference sample',
+    });
+  } catch (err) {
+    const formatted = formatApiError(err);
+    res.status(formatted.status).json({ error: formatted.error });
+  }
+});
+
 app.post('/api/audio/transcribe', async (req, res) => {
   try {
     if (!process.env.GEMINI_API_KEY) {
@@ -438,7 +693,7 @@ app.post('/api/audio/transcribe', async (req, res) => {
             },
           },
           {
-            text: 'Transcribe this film audio accurately as concise subtitle dialogue lines.',
+            text: `Transcribe this film audio accurately as concise subtitle dialogue lines. ${KHMER_ORTHOGRAPHY_RULE}`,
           },
         ],
       },
@@ -451,15 +706,370 @@ app.post('/api/audio/transcribe', async (req, res) => {
   }
 });
 
+app.post('/api/audio/smart-captions', async (req, res) => {
+  try {
+    if (!process.env.GEMINI_API_KEY) {
+      return res.status(400).json({ error: 'GEMINI_API_KEY is not configured in Settings > Secrets.' });
+    }
+    const { base64Audio, mimeType, durationSec, language } = req.body as {
+      base64Audio: string;
+      mimeType: string;
+      durationSec?: number;
+      language?: 'km' | 'en';
+    };
+
+    if (!base64Audio || !mimeType) {
+      return res.status(400).json({ error: 'Audio data and mimeType are required.' });
+    }
+
+    const transcribeResp = await ai.models.generateContent({
+      model: 'gemini-3.5-transcribe',
+      contents: {
+        parts: [
+          {
+            inlineData: {
+              mimeType,
+              data: base64Audio,
+            },
+          },
+          {
+            text:
+              language === 'km'
+                ? `Listen carefully and transcribe every spoken phrase verbatim in the original spoken language (Khmer or English). Do not translate. ${KHMER_ORTHOGRAPHY_RULE}`
+                : `Listen carefully and transcribe every spoken phrase verbatim. Return only the spoken text. If any Khmer is spoken, follow standard Chuon Nath Khmer Dictionary orthography.`,
+          },
+        ],
+      },
+    });
+
+    const rawTranscript = (transcribeResp.text ?? '').trim();
+    if (!rawTranscript) {
+      return res.json({ transcript: '', segments: [] });
+    }
+
+    const totalSec = Math.max(1.5, Number(durationSec) || 6);
+
+    const segResp = await ai.models.generateContent({
+      model: 'gemini-4-hydrogen',
+      contents: `Split this spoken audio transcript into short, readable cinema subtitle segments covering 0 to ${totalSec.toFixed(1)} seconds total duration.
+Transcript:
+"${rawTranscript}"
+
+Rules:
+- Keep exact original words and language (do NOT translate).
+- If Khmer text is present, normalize spelling strictly to the Chuon Nath Khmer Dictionary (វចនានុក្រមខ្មែរ: e.g., ឱ្យ, ស្ដាប់, ស្ដាំ, កណ្ដាល, ចាប់ផ្ដើម, សំឡេង, កម្រិត, រចនាបថ, បំប្លែង).
+- Each segment should be concise (4 to 8 words, or ~30-45 characters).
+- Assign realistic proportional startOffsetSec and endOffsetSec within [0, ${totalSec.toFixed(1)}].
+- Ensure segments are sequential and do not overlap.`,
+      config: {
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            segments: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  startOffsetSec: { type: Type.NUMBER },
+                  endOffsetSec: { type: Type.NUMBER },
+                  text: { type: Type.STRING },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+
+    const parsed = JSON.parse((segResp.text ?? '{"segments":[]}').trim()) as {
+      segments?: Array<{ startOffsetSec: number; endOffsetSec: number; text: string }>;
+    };
+
+    const segments = Array.isArray(parsed.segments) && parsed.segments.length > 0
+      ? parsed.segments
+          .filter((s) => s.text && s.text.trim())
+          .map((s) => ({
+            startOffsetSec: Math.max(0, Math.min(totalSec - 0.4, Number(s.startOffsetSec) || 0)),
+            endOffsetSec: Math.max(0.5, Math.min(totalSec, Number(s.endOffsetSec) || totalSec)),
+            text: s.text.trim(),
+          }))
+      : [{ startOffsetSec: 0, endOffsetSec: totalSec, text: rawTranscript }];
+
+    res.json({ transcript: rawTranscript, segments });
+  } catch (err) {
+    const formatted = formatApiError(err);
+    res.status(formatted.status).json({ error: formatted.error });
+  }
+});
+
+app.post('/api/text/khmer-orthography', async (req, res) => {
+  try {
+    if (!process.env.GEMINI_API_KEY) {
+      return res.status(400).json({ error: 'GEMINI_API_KEY is not configured in Settings > Secrets.' });
+    }
+    const { items } = req.body as {
+      items?: Array<{ id: string; text: string }>;
+    };
+
+    if (!Array.isArray(items) || items.length === 0) {
+      return res.status(400).json({ error: 'Items array is required.' });
+    }
+
+    const cleanItems = items
+      .filter((item) => item && typeof item.id === 'string' && typeof item.text === 'string' && item.text.trim())
+      .slice(0, 60);
+
+    if (cleanItems.length === 0) {
+      return res.json({ items: [] });
+    }
+
+    const response = await ai.models.generateContent({
+      model: 'gemini-4-hydrogen',
+      contents: `Proofread and standardize every Khmer subtitle/dialogue string below strictly according to the official Khmer Dictionary (វចនានុក្រមខ្មែរ សម្ដេចព្រះសង្ឃរាជ ជួន ណាត / National Institute of Khmer Language).
+Preserve the exact meaning, tone, punctuation, and any English/Latin words verbatim. Do NOT translate. Only fix Khmer spelling/orthography and Unicode consonant-subscript order.
+
+Input items JSON:
+${JSON.stringify(cleanItems)}`,
+      config: {
+        systemInstruction: `You are a Khmer Language Orthography Specialist (អ្នកជំនាញអក្ខរាវិរុទ្ធវចនានុក្រមខ្មែរ សម្ដេចព្រះសង្ឃរាជ ជួន ណាត).\n${KHMER_ORTHOGRAPHY_RULE}`,
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            items: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  id: { type: Type.STRING },
+                  correctedText: { type: Type.STRING },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+
+    const parsed = JSON.parse((response.text ?? '{"items":[]}').trim()) as {
+      items?: Array<{ id: string; correctedText: string }>;
+    };
+
+    res.json({
+      items: Array.isArray(parsed.items) ? parsed.items : [],
+    });
+  } catch (err) {
+    const formatted = formatApiError(err);
+    res.status(formatted.status).json({ error: formatted.error });
+  }
+});
+
+app.post('/api/marketing/generate', async (req, res) => {
+  try {
+    if (!process.env.GEMINI_API_KEY) {
+      return res.status(400).json({ error: 'GEMINI_API_KEY is not configured in Settings > Secrets.' });
+    }
+
+    const {
+      toolMode,
+      productName,
+      targetAudience,
+      offerOrPrice,
+      goal,
+      platform,
+      aspectRatio,
+      tone,
+      durationSec,
+      sourceDescription,
+      lightingPreset,
+      productImageBase64,
+      productImageMime,
+      language,
+    } = req.body as {
+      toolMode: string;
+      productName: string;
+      targetAudience?: string;
+      offerOrPrice?: string;
+      goal?: string;
+      platform?: string;
+      aspectRatio?: string;
+      tone?: string;
+      durationSec?: number;
+      sourceDescription?: string;
+      lightingPreset?: string;
+      productImageBase64?: string;
+      productImageMime?: string;
+      language?: 'km' | 'en';
+    };
+
+    if (!productName?.trim() && !sourceDescription?.trim()) {
+      return res.status(400).json({ error: 'Product name or campaign description is required.' });
+    }
+
+    const modeInstructions: Record<string, string> = {
+      listing_images:
+        'Generate high-converting e-commerce listing copy (headline, 5 crisp benefit bullets, SEO description) plus a commercial studio photography prompt (Nano Banana 2) for clean marketplace conversion.',
+      short_drama_ad:
+        'Write an emotional, relatable micro-drama commercial featuring REAL HUMAN ACTORS where the product appears naturally as the turning point of a short story (4-6 live-action shots, natural dialogue, hooks, and CTA).',
+      video_recreator:
+        'Analyze the user reference ad concept/notes and rebuild a high-retention 5-beat viral ad structure (0-3s Scroll-Stop Hook -> Problem -> Product Reveal -> Proof/Demo -> Urgent CTA) with fresh shot-by-shot camera directions.',
+      product_swap:
+        'Design a seamless commercial product-swap concept: describe how the target product replaces the hero object inside a realistic live-action scene with matching shadows, reflections, hand grip, and Nano Banana 2 + Veo prompts.',
+      product_shoot:
+        'Create a luxury virtual tabletop commercial photoshoot direction matching the chosen studio lighting setup, surface textures, lens macro details, and crisp marketing copy.',
+      product_ads:
+        'Create a full multi-platform social video ad campaign (TikTok, Facebook Reels, YouTube Shorts) with 3 A/B scroll-stopping hooks, persuasive Khmer & English captions, hashtags, CTA, and voiceover-ready shot sequence.',
+      image_resizer:
+        'Create concise multi-ratio social banner headlines, safe-zone caption copy, and platform placement recommendations for 1:1, 4:5, 9:16, and 16:9 exports.',
+      reframe_video:
+        'Create social-first caption hooks, safe-zone title overlays, and framing notes optimized for vertical 9:16 Reels/TikTok and 4:5 Feeds.',
+    };
+
+    const selectedModeGuide = modeInstructions[toolMode] || modeInstructions.product_ads;
+    const targetDuration = Math.min(45, Math.max(12, Number(durationSec) || 20));
+    const isKm = language !== 'en';
+
+    const systemInstruction = `You are a Senior Creative Director, E-Commerce Brand Strategist, and Commercial Film Director inside KinoFlow Studio.
+Mode: ${toolMode || 'product_ads'}
+Mode Objective: ${selectedModeGuide}
+
+Language & Orthography:
+- Primary copy language: ${isKm ? 'Khmer (natural, persuasive Cambodian commercial & conversational tone) paired with clear English ad copy' : 'English paired with concise Khmer localization'}
+${KHMER_ORTHOGRAPHY_RULE}
+
+Live-Action & Commercial Realism:
+${LIVE_ACTION_HUMAN_CINEMA_RULE}
+- When the product is the hero (product_shoot / listing_images / product_swap), keep packaging shape, label, and colors faithful and photorealistic under real studio physics (ARRI / Phase One 100MP / 85mm macro / softbox reflections).
+- Keep total duration of all shots combined close to ${targetDuration} seconds.
+- Suggest a fitting LUT from: rec709, angkor_amber, noir_mono, teal_orange, kodak_2383, bleach_bypass.`;
+
+    const promptText = `Create a complete Marketing Assets Studio package:
+- Tool Mode: ${toolMode}
+- Product / Brand: ${productName || 'Featured Product'}
+- Offer / Price: ${offerOrPrice || 'Launch offer'}
+- Target Audience: ${targetAudience || 'Social shoppers in Cambodia & regional online buyers'}
+- Campaign Goal: ${goal || 'Conversions & product awareness'}
+- Platform & Aspect Ratio: ${platform || 'TikTok / Facebook Reels'} (${aspectRatio || '9:16'})
+- Tone / Style: ${tone || 'Authentic, energetic, modern'}
+- Studio Lighting / Visual Direction: ${lightingPreset || 'Natural sunlit studio'}
+- Extra Reference / Concept Notes: ${sourceDescription || 'None'}
+
+If an image is attached, analyze the actual product design, colors, materials, and vibe in your headline, bullets, studio prompt, and shot breakdown.
+Generate 4 to 5 tightly paced commercial shots (each 3 to 6 seconds) with engaging dialogue/voiceover lines suitable for AI TTS narration.`;
+
+    const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [];
+    if (productImageBase64 && productImageMime) {
+      parts.push({
+        inlineData: {
+          mimeType: productImageMime,
+          data: productImageBase64,
+        },
+      });
+    }
+    parts.push({ text: promptText });
+
+    const response = await ai.models.generateContent({
+      model: 'gemini-4-hydrogen',
+      contents: { parts },
+      config: {
+        systemInstruction,
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            campaignTitle: { type: Type.STRING },
+            listingHeadline: { type: Type.STRING },
+            listingBullets: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+            },
+            hooks: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+              description: '3 scroll-stopping opening hooks for A/B testing',
+            },
+            adCopyKm: { type: Type.STRING },
+            adCopyEn: { type: Type.STRING },
+            hashtags: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+            },
+            ctaLine: { type: Type.STRING },
+            suggestedLut: { type: Type.STRING },
+            brandCastingBible: { type: Type.STRING },
+            studioPrompt: {
+              type: Type.STRING,
+              description: 'Photorealistic commercial studio / product swap prompt for Nano Banana 2',
+            },
+            shots: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  actBeat: { type: Type.STRING },
+                  title: { type: Type.STRING },
+                  slugline: { type: Type.STRING },
+                  shotSize: { type: Type.STRING },
+                  lens: { type: Type.STRING },
+                  cameraMove: { type: Type.STRING },
+                  lighting: { type: Type.STRING },
+                  dialogue: { type: Type.STRING },
+                  soundCue: { type: Type.STRING },
+                  durationSec: { type: Type.NUMBER },
+                  imagePrompt: { type: Type.STRING },
+                  videoPrompt: { type: Type.STRING },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+
+    const parsed = JSON.parse((response.text ?? '{}').trim());
+    res.json(parsed);
+  } catch (err) {
+    const formatted = formatApiError(err);
+    res.status(formatted.status).json({ error: formatted.error });
+  }
+});
+
 async function startServer() {
   const PORT = 3000;
+  const httpServer = http.createServer(app);
 
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
+    const enableHmr = process.env.ENABLE_HMR === 'true';
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: enableHmr ? { server: httpServer } : false,
+        ws: enableHmr ? { server: httpServer } : false,
+        watch: enableHmr ? {} : null,
+      },
       appType: 'spa',
     });
+
+    if (!enableHmr) {
+      app.get('/@vite/client', async (_req, res, next) => {
+        try {
+          const transformed = await vite.transformRequest('/@vite/client');
+          if (!transformed?.code) return next();
+          const safeCode = transformed.code
+            .replace('transport.connect(createHMRHandler(handleMessage));', '/* HMR transport disabled */')
+            .replace('setupForwardConsoleHandler(transport, forwardConsole);', '')
+            .replace('else throw new SendBeforeConnectError("send was called before connect");', 'else return;')
+            .replace('else throw new SendBeforeConnectError("invoke was called before connect");', 'else return;');
+          res.setHeader('Content-Type', 'application/javascript');
+          return res.send(safeCode);
+        } catch {
+          return next();
+        }
+      });
+    }
+
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(__dirname, 'dist');
@@ -471,7 +1081,7 @@ async function startServer() {
     }
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`KinoFlow Studio server listening on http://0.0.0.0:${PORT}`);
   });
 }

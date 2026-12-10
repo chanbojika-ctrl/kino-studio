@@ -1,35 +1,51 @@
 import React, { useEffect, useRef } from 'react';
 import { ColorGrade } from '../types/cinema';
+import { playheadBus } from '../utils/playheadBus';
 
 interface VideoScopeProps {
   grade: ColorGrade;
-  currentTime: number;
   selectedClipId: string;
 }
 
 export const VideoScope: React.FC<VideoScopeProps> = ({
   grade,
-  currentTime,
   selectedClipId,
 }) => {
   const scopeCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const offscreenRef = useRef<HTMLCanvasElement | null>(null);
+  const histBuffersRef = useRef({
+    r: new Uint32Array(64),
+    g: new Uint32Array(64),
+    b: new Uint32Array(64),
+  });
+  const lastSampleTsRef = useRef(0);
 
   useEffect(() => {
     const scope = scopeCanvasRef.current;
-    const monitor = document.getElementById('kinoflow-monitor-canvas') as HTMLCanvasElement | null;
-    if (!scope || !monitor) return;
-
+    if (!scope) return;
     const sCtx = scope.getContext('2d');
-    const mCtx = monitor.getContext('2d', { willReadFrequently: true });
-    if (!sCtx || !mCtx) return;
+    if (!sCtx) return;
+
+    if (!offscreenRef.current) {
+      const off = document.createElement('canvas');
+      off.width = 128;
+      off.height = 72;
+      offscreenRef.current = off;
+    }
 
     const drawScope = () => {
+      const monitor = document.getElementById('kinoflow-monitor-canvas') as HTMLCanvasElement | null;
+      const off = offscreenRef.current;
+      if (!monitor || !off) return;
+      const oCtx = off.getContext('2d', { willReadFrequently: true });
+      if (!oCtx) return;
+
       const w = scope.width;
       const h = scope.height;
       sCtx.fillStyle = '#080A0E';
       sCtx.fillRect(0, 0, w, h);
 
-      // Draw subtle IRE grid lines
+      // Subtle IRE grid lines
       sCtx.strokeStyle = 'rgba(255,255,255,0.06)';
       sCtx.lineWidth = 1;
       [0.25, 0.5, 0.75].forEach((r) => {
@@ -40,20 +56,14 @@ export const VideoScope: React.FC<VideoScopeProps> = ({
       });
 
       try {
-        const sampleW = 160;
-        const sampleH = 90;
-        const off = document.createElement('canvas');
-        off.width = sampleW;
-        off.height = sampleH;
-        const oCtx = off.getContext('2d');
-        if (!oCtx) return;
-        oCtx.drawImage(monitor, 0, 0, sampleW, sampleH);
-        const data = oCtx.getImageData(0, 0, sampleW, sampleH).data;
+        oCtx.drawImage(monitor, 0, 0, off.width, off.height);
+        const data = oCtx.getImageData(0, 0, off.width, off.height).data;
 
         const bins = 64;
-        const rHist = new Uint32Array(bins);
-        const gHist = new Uint32Array(bins);
-        const bHist = new Uint32Array(bins);
+        const { r: rHist, g: gHist, b: bHist } = histBuffersRef.current;
+        rHist.fill(0);
+        gHist.fill(0);
+        bHist.fill(0);
 
         for (let i = 0; i < data.length; i += 4) {
           rHist[data[i] >> 2]++;
@@ -95,8 +105,19 @@ export const VideoScope: React.FC<VideoScopeProps> = ({
     };
 
     const raf = requestAnimationFrame(drawScope);
-    return () => cancelAnimationFrame(raf);
-  }, [grade, currentTime, selectedClipId]);
+    const unsubscribe = playheadBus.subscribe(() => {
+      const now = performance.now();
+      if (now - lastSampleTsRef.current > 220) {
+        lastSampleTsRef.current = now;
+        requestAnimationFrame(drawScope);
+      }
+    });
+
+    return () => {
+      cancelAnimationFrame(raf);
+      unsubscribe();
+    };
+  }, [grade, selectedClipId]);
 
   return (
     <div className="rounded-md border border-white/8 bg-[#080A0E] overflow-hidden">

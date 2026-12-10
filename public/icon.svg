@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <rect width="512" height="512" rx="112" fill="#0B0C0E"/>
+  <rect x="28" y="28" width="456" height="456" rx="92" stroke="#E5A93C" stroke-opacity="0.24" stroke-width="4"/>
+  <!-- Film sprocket frame -->
+  <rect x="108" y="132" width="296" height="248" rx="34" fill="#14171D" stroke="#E5A93C" stroke-width="14"/>
+  <!-- Top & bottom film perforations -->
+  <rect x="138" y="156" width="28" height="20" rx="6" fill="#E5A93C" fill-opacity="0.72"/>
+  <rect x="190" y="156" width="28" height="20" rx="6" fill="#E5A93C" fill-opacity="0.72"/>
+  <rect x="242" y="156" width="28" height="20" rx="6" fill="#E5A93C" fill-opacity="0.72"/>
+  <rect x="294" y="156" width="28" height="20" rx="6" fill="#E5A93C" fill-opacity="0.72"/>
+  <rect x="346" y="156" width="28" height="20" rx="6" fill="#E5A93C" fill-opacity="0.72"/>
+
+  <rect x="138" y="336" width="28" height="20" rx="6" fill="#E5A93C" fill-opacity="0.72"/>
+  <rect x="190" y="336" width="28" height="20" rx="6" fill="#E5A93C" fill-opacity="0.72"/>
+  <rect x="242" y="336" width="28" height="20" rx="6" fill="#E5A93C" fill-opacity="0.72"/>
+  <rect x="294" y="336" width="28" height="20" rx="6" fill="#E5A93C" fill-opacity="0.72"/>
+  <rect x="346" y="336" width="28" height="20" rx="6" fill="#E5A93C" fill-opacity="0.72"/>
+
+  <!-- Cinema play aperture -->
+  <circle cx="256" cy="256" r="58" fill="#0B0C0E" stroke="#E5A93C" stroke-width="8"/>
+  <path d="M238 228L290 256L238 284V228Z" fill="#E5A93C"/>
+</svg>

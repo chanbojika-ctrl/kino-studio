@@ -1,11 +1,13 @@
 import React, { useState } from 'react';
-import { Wand2, Loader2, ArrowUpRight, AlertCircle, FileDown } from 'lucide-react';
-import { FlowCreditState, Language, ShotClip } from '../types/cinema';
+import { Wand2, Loader2, ArrowUpRight, AlertCircle, FileDown, Copy, Check } from 'lucide-react';
+import { AspectRatioMode, FlowCreditState, Language, ShotClip } from '../types/cinema';
 import { buildCanvasFilter } from '../utils/canvasRenderer';
 import { TRANSLATIONS } from '../i18n/translations';
 
 interface StoryboardViewProps {
   clips: ShotClip[];
+  aspectRatio?: AspectRatioMode;
+  characterBible?: string;
   language: Language;
   credits: FlowCreditState;
   onUpdateClip: (id: string, patch: Partial<ShotClip>) => void;
@@ -16,6 +18,8 @@ interface StoryboardViewProps {
 
 export const StoryboardView: React.FC<StoryboardViewProps> = ({
   clips,
+  aspectRatio = '16:9',
+  characterBible,
   language,
   credits,
   onUpdateClip,
@@ -25,6 +29,9 @@ export const StoryboardView: React.FC<StoryboardViewProps> = ({
 }) => {
   const t = TRANSLATIONS[language];
   const [enhancingId, setEnhancingId] = useState<string | null>(null);
+  const [batchProgress, setBatchProgress] = useState<string | null>(null);
+  const [targetEngine, setTargetEngine] = useState<'video' | 'image'>('video');
+  const [copiedId, setCopiedId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
   const imageCost = credits.selectedImageModel === 'nano_banana_3' ? 4 : 2;
@@ -43,6 +50,9 @@ export const StoryboardView: React.FC<StoryboardViewProps> = ({
           lens: clip.lens,
           cameraMove: clip.cameraMove,
           lighting: clip.lighting,
+          characterBible,
+          visualStyle: 'Live-action 35mm cinema, ARRI Alexa, real Cambodian human actors, natural skin texture, zero CGI',
+          targetEngine,
         }),
       });
       const data = await resp.json();
@@ -52,6 +62,50 @@ export const StoryboardView: React.FC<StoryboardViewProps> = ({
       setNotice(err instanceof Error ? err.message : 'Unable to enhance prompt.');
     } finally {
       setEnhancingId(null);
+    }
+  };
+
+  const handleEnhanceAll = async () => {
+    if (clips.length === 0 || batchProgress) return;
+    setNotice(null);
+    for (let i = 0; i < clips.length; i++) {
+      const clip = clips[i];
+      setBatchProgress(`${i + 1}/${clips.length}`);
+      setEnhancingId(clip.id);
+      try {
+        const resp = await fetch('/api/prompt/enhance', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            rawPrompt: clip.visualPrompt || clip.title,
+            shotSize: clip.shotSize,
+            lens: clip.lens,
+            cameraMove: clip.cameraMove,
+            lighting: clip.lighting,
+            characterBible,
+            visualStyle: 'Live-action 35mm cinema, ARRI Alexa, real Cambodian human actors, natural skin texture, zero CGI',
+            targetEngine,
+          }),
+        });
+        const data = await resp.json();
+        if (resp.ok && data.enhancedPrompt) {
+          onUpdateClip(clip.id, { visualPrompt: data.enhancedPrompt });
+        }
+      } catch {
+        // Continue enhancing remaining shots even if one fails
+      }
+    }
+    setEnhancingId(null);
+    setBatchProgress(null);
+  };
+
+  const handleCopy = async (id: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedId(id);
+      window.setTimeout(() => setCopiedId((curr) => (curr === id ? null : curr)), 1500);
+    } catch {
+      // Ignore clipboard failures
     }
   };
 
@@ -137,6 +191,36 @@ export const StoryboardView: React.FC<StoryboardViewProps> = ({
                 <option value="veo_omni_pro">Veo / Omni 4K (15 cr)</option>
               </select>
             </div>
+            <div className="flex items-center gap-2">
+              <span className="text-zinc-400">{language === 'km' ? 'ពង្រឹង Prompt៖' : 'Optimize:'}</span>
+              <select
+                value={targetEngine}
+                onChange={(e) => setTargetEngine(e.target.value as 'video' | 'image')}
+                className="bg-[#0B0C0E] border border-white/10 rounded px-2 py-1 text-xs text-amber-200"
+              >
+                <option value="video">Veo Motion</option>
+                <option value="image">Nano Banana 2 Still</option>
+              </select>
+            </div>
+            <button
+              type="button"
+              disabled={Boolean(batchProgress) || clips.length === 0}
+              onClick={handleEnhanceAll}
+              className="px-2.5 py-1 bg-amber-400 hover:bg-amber-300 text-zinc-950 rounded font-semibold flex items-center gap-1.5 whitespace-nowrap disabled:opacity-50"
+            >
+              {batchProgress ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Wand2 className="w-3.5 h-3.5" />
+              )}
+              <span>
+                {batchProgress
+                  ? `${language === 'km' ? 'កំពុងពង្រឹង' : 'Enhancing'} ${batchProgress}`
+                  : language === 'km'
+                    ? 'ពង្រឹងគ្រប់ឈុត AI'
+                    : 'Enhance All Shots'}
+              </span>
+            </button>
             <button
               type="button"
               onClick={handleDownloadCallSheet}
@@ -168,23 +252,41 @@ export const StoryboardView: React.FC<StoryboardViewProps> = ({
               key={clip.id}
               className="bg-[#12141A] border border-white/8 rounded-lg overflow-hidden flex flex-col"
             >
-              <div className="relative aspect-video bg-black overflow-hidden">
-                {clip.mediaType === 'video' ? (
-                  <video
-                    src={clip.mediaUrl}
-                    muted
-                    className="w-full h-full object-cover"
-                    style={{ filter: buildCanvasFilter(clip.grade) }}
-                  />
-                ) : (
-                  <img
-                    src={clip.mediaUrl}
-                    alt={clip.title}
-                    referrerPolicy="no-referrer"
-                    className="w-full h-full object-cover"
-                    style={{ filter: buildCanvasFilter(clip.grade) }}
-                  />
-                )}
+              <div className="relative h-52 bg-[#07080B] flex items-center justify-center overflow-hidden">
+                <div
+                  className={`relative overflow-hidden bg-black ${
+                    aspectRatio === '9:16'
+                      ? 'h-full aspect-[9/16]'
+                      : aspectRatio === '4:5'
+                      ? 'h-full aspect-[4/5]'
+                      : aspectRatio === '1:1'
+                      ? 'h-full aspect-square'
+                      : aspectRatio === '4:3'
+                      ? 'h-full aspect-[4/3]'
+                      : aspectRatio === '21:9'
+                      ? 'w-full aspect-[21/9]'
+                      : aspectRatio === '2.39:1'
+                      ? 'w-full aspect-[2.39/1]'
+                      : 'w-full h-full'
+                  }`}
+                >
+                  {clip.mediaType === 'video' ? (
+                    <video
+                      src={clip.mediaUrl}
+                      muted
+                      className="w-full h-full object-cover"
+                      style={{ filter: buildCanvasFilter(clip.grade) }}
+                    />
+                  ) : (
+                    <img
+                      src={clip.mediaUrl}
+                      alt={clip.title}
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover"
+                      style={{ filter: buildCanvasFilter(clip.grade) }}
+                    />
+                  )}
+                </div>
                 <div className="absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-black/85 via-black/40 to-transparent pointer-events-none" />
                 <div className="absolute bottom-2.5 left-3 right-3 flex items-end justify-between gap-2">
                   <div className="min-w-0">
@@ -207,9 +309,23 @@ export const StoryboardView: React.FC<StoryboardViewProps> = ({
                   <div>
                     <div className="flex items-center justify-between text-[11px] text-zinc-400 mb-1">
                       <span>Flow Prompt Box</span>
-                      <span className="font-mono-tc text-zinc-500">
-                        Img {imageCost} cr / Vid {videoCost} cr
-                      </span>
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono-tc text-zinc-500">
+                          Img {imageCost} cr / Vid {videoCost} cr
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleCopy(clip.id, clip.visualPrompt)}
+                          className="text-zinc-400 hover:text-zinc-100 flex items-center gap-1"
+                          title="Copy prompt"
+                        >
+                          {copiedId === clip.id ? (
+                            <Check className="w-3 h-3 text-emerald-400" />
+                          ) : (
+                            <Copy className="w-3 h-3" />
+                          )}
+                        </button>
+                      </div>
                     </div>
                     <textarea
                       rows={3}

@@ -1,12 +1,15 @@
 import React from 'react';
 import { Language, WorkspaceTab } from '../types/cinema';
 import { TRANSLATIONS } from '../i18n/translations';
+import { PWAInstallButton } from './PWAInstallButton';
+import { ShareReachButton } from './ShareReachButton';
 
 interface TopBarProps {
   activeTab: WorkspaceTab;
   onSelectTab: (tab: WorkspaceTab) => void;
   onOpenExport: () => void;
   language: Language;
+  projectTitle?: string;
 }
 
 export const TopBar: React.FC<TopBarProps> = ({
@@ -14,6 +17,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onSelectTab,
   onOpenExport,
   language,
+  projectTitle,
 }) => {
   const t = TRANSLATIONS[language];
 
@@ -21,12 +25,13 @@ export const TopBar: React.FC<TopBarProps> = ({
     { id: 'timeline', label: t.navTimeline },
     { id: 'screenplay', label: t.navScreenplay },
     { id: 'storyboard', label: t.navStoryboard },
+    { id: 'marketing', label: t.navMarketing },
     { id: 'agent', label: t.navAgent },
     { id: 'models', label: t.navModels },
   ];
 
   return (
-    <header className="h-14 border-b border-white/8 bg-[#0E1014] px-6 flex items-center justify-between gap-8 shrink-0">
+    <header className="h-14 border-b border-white/8 bg-[#0E1014] px-6 flex items-center justify-between gap-6 shrink-0">
       <button
         type="button"
         onClick={() => onSelectTab('timeline')}
@@ -56,7 +61,9 @@ export const TopBar: React.FC<TopBarProps> = ({
         })}
       </nav>
 
-      <div className="shrink-0">
+      <div className="flex items-center gap-2.5 shrink-0">
+        <ShareReachButton language={language} projectTitle={projectTitle} />
+        <PWAInstallButton language={language} />
         <button
           type="button"
           onClick={onOpenExport}

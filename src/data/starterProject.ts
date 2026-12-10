@@ -135,7 +135,7 @@ export const DEFAULT_PROJECT: FilmProject = {
       transitionIn: 'crossfade',
       transitionDurationSec: 0.7,
       lighting: 'Warm tungsten lanterns reflecting on wet cobblestones',
-      dialogue: 'កណ្តាលរាត្រីភ្លៀងធ្លាក់ ដានជើងមួយកំពុងស្វែងរកហ្វីលដែលបាត់បង់។',
+      dialogue: 'កណ្ដាលរាត្រីភ្លៀងធ្លាក់ ដានជើងមួយកំពុងស្វែងរកហ្វីលដែលបាត់បង់។',
       titleOverlay: '',
       titlePosition: 'none',
       visualPrompt:
@@ -254,7 +254,7 @@ export const DEFAULT_PROJECT: FilmProject = {
       id: 'sub-2',
       startTimeSec: 6.0,
       endTimeSec: 10.2,
-      text: 'កណ្តាលរាត្រីភ្លៀងធ្លាក់ ដានជើងមួយកំពុងស្វែងរកហ្វីលដែលបាត់បង់។',
+      text: 'កណ្ដាលរាត្រីភ្លៀងធ្លាក់ ដានជើងមួយកំពុងស្វែងរកហ្វីលដែលបាត់បង់។',
     },
     {
       id: 'sub-3',

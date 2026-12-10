@@ -242,7 +242,7 @@ ${project.clips
               <MessageSquare className="w-8 h-8 text-amber-400/70" />
               <div className="text-sm font-medium text-zinc-300">
                 {language === 'km'
-                  ? 'ចាប់ផ្តើមពិភាក្សាជាមួយអ្នកដឹកនាំភាពយន្ត AI'
+                  ? 'ចាប់ផ្ដើមពិភាក្សាជាមួយអ្នកដឹកនាំភាពយន្ត AI'
                   : 'Start a session with your AI Film Director'}
               </div>
               <p className="text-xs leading-relaxed">
