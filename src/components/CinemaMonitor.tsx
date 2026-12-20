@@ -16,6 +16,9 @@ import {
   FolderKanban,
   SplitSquareHorizontal,
   Camera,
+  Disc,
+  Film,
+  Palette,
 } from 'lucide-react';
 import {
   AspectRatioMode,
@@ -23,12 +26,21 @@ import {
   BrandOverlayConfig,
   CaptionStyle,
   CaptionStyleConfig,
+  ColorGrade,
+  FilmGrainConfig,
+  FilmGrainStock,
   Language,
+  ReelSafeZonePlatform,
   ShotClip,
   SubtitleCue,
 } from '../types/cinema';
+import { DEFAULT_FILM_GRAIN } from '../utils/filmGrain';
+import { LUT_PRESETS, blendLutGrade } from '../data/starterProject';
+import { FilterPresetGrid } from './FilterPresetGrid';
+import { ReelSafeZoneOverlay } from './ReelSafeZoneOverlay';
 import { buildClipTimeline, renderTimelineFrame } from '../utils/canvasRenderer';
 import { getMonitorCanvasDimensions, processLogoToCanvas } from '../utils/logoProcessor';
+import { preloadAllSvgStickers } from '../data/svgStickers';
 import { formatTimecode } from '../utils/timecode';
 import { cinemaAudioEngine } from '../utils/audioSynth';
 import { playheadBus } from '../utils/playheadBus';
@@ -54,6 +66,7 @@ interface CinemaMonitorProps {
   hideSubs: boolean;
   showGuides: boolean;
   brandOverlay?: BrandOverlayConfig;
+  filmGrain?: FilmGrainConfig;
   language: Language;
   onTimeUpdate: (t: number) => void;
   onTogglePlay: () => void;
@@ -62,9 +75,13 @@ interface CinemaMonitorProps {
   onToggleMute: () => void;
   onToggleGuides: () => void;
   onToggleBrandOverlay?: () => void;
+  onChangeFilmGrain?: (grain: FilmGrainConfig) => void;
+  onChangeClipGrade?: (clipId: string, grade: ColorGrade) => void;
+  onApplyGradeToAll?: (grade: ColorGrade) => void;
   onChangeAspectRatio: (ratio: AspectRatioMode) => void;
   onChangeLanguage: (lang: Language) => void;
   onOpenProjectManager: () => void;
+  onOpenRingTools?: () => void;
 }
 
 export const CinemaMonitor: React.FC<CinemaMonitorProps> = ({
@@ -86,6 +103,7 @@ export const CinemaMonitor: React.FC<CinemaMonitorProps> = ({
   hideSubs,
   showGuides,
   brandOverlay,
+  filmGrain,
   language,
   onTimeUpdate,
   onTogglePlay,
@@ -94,19 +112,31 @@ export const CinemaMonitor: React.FC<CinemaMonitorProps> = ({
   onToggleMute,
   onToggleGuides,
   onToggleBrandOverlay,
+  onChangeFilmGrain,
+  onChangeClipGrade,
+  onApplyGradeToAll,
   onChangeAspectRatio,
   onChangeLanguage,
   onOpenProjectManager,
+  onOpenRingTools,
 }) => {
   const t = TRANSLATIONS[language];
   const [theaterMode, setTheaterMode] = useState(false);
   const [compareSplit, setCompareSplit] = useState(false);
   const [compareSplitPos, setCompareSplitPos] = useState(0.5);
+  const [reelSafeZone, setReelSafeZone] = useState<ReelSafeZonePlatform>('off');
+  const [grainMenuOpen, setGrainMenuOpen] = useState(false);
+  const [filterMenuOpen, setFilterMenuOpen] = useState(false);
+  const [bypassGrade, setBypassGrade] = useState(false);
+  const grainMenuRef = useRef<HTMLDivElement | null>(null);
+  const filterMenuRef = useRef<HTMLDivElement | null>(null);
+  const activeGrain: FilmGrainConfig = filmGrain ?? DEFAULT_FILM_GRAIN;
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const tcTextRef = useRef<HTMLSpanElement | null>(null);
   const sluglineTextRef = useRef<HTMLSpanElement | null>(null);
   const meterBarRefs = useRef<Array<HTMLDivElement | null>>([]);
   const mediaCacheRef = useRef<Map<string, HTMLImageElement | HTMLVideoElement>>(new Map());
+  const auxImageCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
   const audioElCacheRef = useRef<Map<string, HTMLAudioElement>>(new Map());
   const brandLogoCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const liveTimeRef = useRef(currentTime);
@@ -123,6 +153,31 @@ export const CinemaMonitor: React.FC<CinemaMonitorProps> = ({
       playheadBus.emit(currentTime);
     }
   }, [currentTime, isPlaying]);
+
+  // Close grain & filter popovers on outside click or Escape
+  useEffect(() => {
+    if (!grainMenuOpen && !filterMenuOpen) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (grainMenuOpen && grainMenuRef.current && !grainMenuRef.current.contains(e.target as Node)) {
+        setGrainMenuOpen(false);
+      }
+      if (filterMenuOpen && filterMenuRef.current && !filterMenuRef.current.contains(e.target as Node)) {
+        setFilterMenuOpen(false);
+      }
+    };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setGrainMenuOpen(false);
+        setFilterMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKey);
+    };
+  }, [grainMenuOpen, filterMenuOpen]);
 
   // Commit final playhead time back to React state when playback stops
   useEffect(() => {
@@ -198,8 +253,11 @@ export const CinemaMonitor: React.FC<CinemaMonitorProps> = ({
         showGuides,
         compareSplit,
         compareSplitPos,
+        bypassGrade,
         hideTitles,
         hideSubs,
+        filmGrain: activeGrain,
+        fps,
         brandLogoCanvas: brandOverlay?.enabled ? brandLogoCanvasRef.current : null,
         brandLogoOptions: brandOverlay
           ? {
@@ -209,6 +267,7 @@ export const CinemaMonitor: React.FC<CinemaMonitorProps> = ({
             }
           : undefined,
         getMediaElement: (c) => mediaCacheRef.current.get(c.id + c.mediaUrl) || null,
+        getAuxImage: (url) => auxImageCacheRef.current.get(url) || null,
       });
 
       if (tcTextRef.current) {
@@ -227,8 +286,10 @@ export const CinemaMonitor: React.FC<CinemaMonitorProps> = ({
       showGuides,
       compareSplit,
       compareSplitPos,
+      bypassGrade,
       hideTitles,
       hideSubs,
+      activeGrain,
       brandOverlay,
       fps,
       isPlaying,
@@ -267,10 +328,25 @@ export const CinemaMonitor: React.FC<CinemaMonitorProps> = ({
     };
   }, [brandOverlay, paintAtTime]);
 
-  // Preload images and videos into cache (resolving idb:// URIs transparently)
+  // Preload images, videos, overlay images, and SVG stickers into cache (resolving idb:// URIs transparently)
   useEffect(() => {
     let cancelled = false;
+    void preloadAllSvgStickers().then(() => {
+      if (!cancelled) paintAtTime(liveTimeRef.current);
+    });
     clips.forEach((clip) => {
+      if (clip.overlay?.url && !auxImageCacheRef.current.has(clip.overlay.url)) {
+        const ovKey = clip.overlay.url;
+        void resolveMediaUrl(ovKey).then((resolved) => {
+          if (cancelled || !resolved || auxImageCacheRef.current.has(ovKey)) return;
+          const img = new Image();
+          img.crossOrigin = 'anonymous';
+          img.onload = () => paintAtTime(liveTimeRef.current);
+          img.src = resolved;
+          auxImageCacheRef.current.set(ovKey, img);
+        });
+      }
+
       if (!clip.mediaUrl) return;
       const key = clip.id + clip.mediaUrl;
       if (mediaCacheRef.current.has(key)) return;
@@ -597,6 +673,298 @@ export const CinemaMonitor: React.FC<CinemaMonitorProps> = ({
             <span className="hidden xl:inline text-[11px]">{t.safeGuides}</span>
           </button>
 
+          {onChangeClipGrade && (
+            <div ref={filterMenuRef} className="relative shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setGrainMenuOpen(false);
+                  setFilterMenuOpen((v) => !v);
+                }}
+                title={
+                  language === 'km'
+                    ? 'ជ្រើសរើស Filter ពណ៌ភាពយន្ត 12 ម៉ូដ និងកម្រិត Blend'
+                    : 'Cinema Color Filter Presets & Blend Strength'
+                }
+                className={`px-2 py-1.5 text-xs rounded-md border flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
+                  activeClip && activeClip.grade.lut !== 'rec709'
+                    ? 'bg-amber-400/15 border-amber-400/45 text-amber-200'
+                    : 'bg-[#181B22] border-white/8 text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                {activeClip && activeClip.grade.lut !== 'rec709' ? (
+                  <span
+                    className="w-2.5 h-2.5 rounded-full border border-white/30 shrink-0"
+                    style={{ background: LUT_PRESETS[activeClip.grade.lut]?.swatch }}
+                  />
+                ) : (
+                  <Palette className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span className="text-[11px] font-medium max-w-[84px] truncate">
+                  {activeClip && activeClip.grade.lut !== 'rec709'
+                    ? language === 'km'
+                      ? LUT_PRESETS[activeClip.grade.lut]?.nameKm ?? 'Filter'
+                      : LUT_PRESETS[activeClip.grade.lut]?.name ?? 'Filter'
+                    : language === 'km'
+                    ? 'Filter'
+                    : 'Filter'}
+                </span>
+              </button>
+
+              {filterMenuOpen && (
+                <div className="absolute right-0 top-full mt-2 w-80 rounded-lg bg-[#12151C] border border-white/12 shadow-2xl p-3.5 z-40 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-zinc-100">
+                      {language === 'km' ? 'Filter ពណ៌ភាពយន្ត' : 'Cinema Color Filters'}
+                    </span>
+                    {activeClip && (
+                      <span className="text-[10px] font-mono-tc tabular-nums text-amber-300 truncate max-w-[120px]">
+                        {bypassGrade
+                          ? language === 'km'
+                            ? 'ពណ៌ដើម (RAW)'
+                            : 'ORIGINAL'
+                          : `${activeClip.grade.filterIntensity ?? 100}%`}
+                      </span>
+                    )}
+                  </div>
+
+                  {activeClip ? (
+                    <FilterPresetGrid
+                      activeLut={activeClip.grade.lut}
+                      intensity={activeClip.grade.filterIntensity ?? 100}
+                      activeGrade={activeClip.grade}
+                      previewUrl={activeClip.mediaUrl}
+                      previewType={activeClip.mediaType}
+                      allowSaveCustom
+                      showQuickTone
+                      language={language}
+                      compact
+                      onSelectFilter={(nextGrade) => onChangeClipGrade(activeClip.id, nextGrade)}
+                      onAdjustGrade={(patch) =>
+                        onChangeClipGrade(activeClip.id, { ...activeClip.grade, ...patch })
+                      }
+                      onReset={() =>
+                        onChangeClipGrade(activeClip.id, blendLutGrade('rec709', 100))
+                      }
+                      showApplyAll={Boolean(onApplyGradeToAll && clips.length > 1)}
+                      onApplyAll={onApplyGradeToAll}
+                      onBypassChange={setBypassGrade}
+                    />
+                  ) : (
+                    <div className="py-5 text-center text-xs text-zinc-400">
+                      {language === 'km'
+                        ? 'សូមផ្ទុកឈុតវីដេអូ ឬរូបភាពជាមុនសិនដើម្បីដាក់ Filter។'
+                        : 'Add a video clip or image to apply filters.'}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {onChangeFilmGrain && (
+            <div ref={grainMenuRef} className="relative shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setFilterMenuOpen(false);
+                  setGrainMenuOpen((v) => !v);
+                }}
+                title={
+                  language === 'km'
+                    ? 'កំណត់គ្រាប់ហ្វីល 16mm / 35mm លើអេក្រង់ម៉ូនីទ័រ'
+                    : 'Adjustable 16mm / 35mm Film Grain Overlay'
+                }
+                className={`px-2 py-1.5 text-xs rounded-md border flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 ${
+                  activeGrain.stock !== 'off' && activeGrain.intensity > 0
+                    ? 'bg-amber-400/15 border-amber-400/40 text-amber-300'
+                    : 'bg-[#181B22] border-white/8 text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                <Film className="w-3.5 h-3.5 shrink-0" />
+                <span className="text-[11px] font-mono-tc tabular-nums">
+                  {activeGrain.stock === 'off'
+                    ? language === 'km'
+                      ? 'ហ្វីល'
+                      : 'Grain'
+                    : `${activeGrain.stock}`}
+                </span>
+              </button>
+
+              {grainMenuOpen && (
+                <div className="absolute right-0 top-full mt-2 w-64 rounded-lg bg-[#12151C] border border-white/12 shadow-2xl p-3.5 z-40 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-zinc-100">
+                      {language === 'km' ? 'គ្រាប់ហ្វីលភាពយន្ត' : 'Film Grain Texture'}
+                    </span>
+                    <span className="text-[10px] font-mono-tc tabular-nums text-amber-300">
+                      {activeGrain.stock === 'off' ? 'OFF' : `${activeGrain.stock.toUpperCase()} · ${activeGrain.intensity}%`}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-1 p-0.5 rounded-md bg-[#0B0D12] border border-white/8">
+                    {(['off', '16mm', '35mm'] as FilmGrainStock[]).map((stock) => (
+                      <button
+                        key={stock}
+                        type="button"
+                        onClick={() =>
+                          onChangeFilmGrain({
+                            ...activeGrain,
+                            stock,
+                            intensity:
+                              stock === 'off'
+                                ? activeGrain.intensity
+                                : activeGrain.stock === 'off' && activeGrain.intensity < 10
+                                ? 35
+                                : activeGrain.intensity,
+                          })
+                        }
+                        className={`py-1.5 text-[11px] font-mono-tc font-medium rounded transition-colors ${
+                          activeGrain.stock === stock
+                            ? 'bg-amber-400 text-zinc-950 font-semibold'
+                            : 'text-zinc-400 hover:text-zinc-100'
+                        }`}
+                      >
+                        {stock === 'off' ? (language === 'km' ? 'បិទ' : 'Off') : stock}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className={activeGrain.stock === 'off' ? 'opacity-45 pointer-events-none space-y-2.5' : 'space-y-2.5'}>
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="text-zinc-300">
+                          {language === 'km' ? 'កម្រិតគ្រាប់ហ្វីល' : 'Intensity'}
+                        </span>
+                        <span className="font-mono-tc tabular-nums text-zinc-400">
+                          {activeGrain.intensity}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        step={1}
+                        value={activeGrain.intensity}
+                        onChange={(e) =>
+                          onChangeFilmGrain({
+                            ...activeGrain,
+                            intensity: Number(e.target.value),
+                          })
+                        }
+                        className="w-full h-1.5 accent-amber-400 cursor-pointer"
+                      />
+                    </div>
+
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="text-zinc-300">
+                          {language === 'km' ? 'ទំហំគ្រាប់' : 'Grain Size'}
+                        </span>
+                        <span className="font-mono-tc tabular-nums text-zinc-400">
+                          {(activeGrain.size ?? 1).toFixed(2)}x
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.6}
+                        max={1.8}
+                        step={0.05}
+                        value={activeGrain.size ?? 1}
+                        onChange={(e) =>
+                          onChangeFilmGrain({
+                            ...activeGrain,
+                            size: Number(e.target.value),
+                          })
+                        }
+                        className="w-full h-1.5 accent-amber-400 cursor-pointer"
+                      />
+                    </div>
+
+                    <div className="space-y-1.5 pt-1 border-t border-white/8">
+                      <label className="flex items-center justify-between text-[11px] text-zinc-300 cursor-pointer">
+                        <span>{language === 'km' ? 'ចលនាតាមស៊ុម (24fps)' : 'Animate Per Frame'}</span>
+                        <input
+                          type="checkbox"
+                          checked={activeGrain.animate !== false}
+                          onChange={(e) =>
+                            onChangeFilmGrain({ ...activeGrain, animate: e.target.checked })
+                          }
+                          className="rounded border-white/20 bg-[#171A22] accent-amber-400"
+                        />
+                      </label>
+                      <label className="flex items-center justify-between text-[11px] text-zinc-300 cursor-pointer">
+                        <span>{language === 'km' ? 'ពណ៌គ្រាប់ហ្វីលធម្មជាតិ' : 'Color Halide'}</span>
+                        <input
+                          type="checkbox"
+                          checked={Boolean(activeGrain.colorNoise)}
+                          onChange={(e) =>
+                            onChangeFilmGrain({ ...activeGrain, colorNoise: e.target.checked })
+                          }
+                          className="rounded border-white/20 bg-[#171A22] accent-amber-400"
+                        />
+                      </label>
+                      <label className="flex items-center justify-between text-[11px] text-zinc-300 cursor-pointer">
+                        <span>{language === 'km' ? 'ធូលី និងពន្លឺកញ្ចក់ហ្វីល' : 'Dust & Gate Flicker'}</span>
+                        <input
+                          type="checkbox"
+                          checked={Boolean(activeGrain.dustAndHair)}
+                          onChange={(e) =>
+                            onChangeFilmGrain({ ...activeGrain, dustAndHair: e.target.checked })
+                          }
+                          className="rounded border-white/20 bg-[#171A22] accent-amber-400"
+                        />
+                      </label>
+                    </div>
+                  </div>
+
+                  <p className="text-[10px] leading-relaxed text-zinc-400 border-t border-white/8 pt-2">
+                    {activeGrain.stock === '16mm'
+                      ? language === 'km'
+                        ? '16mm · គ្រាប់ហ្វីលធំបន្តិច បែបភាពយន្តឯកសារ និងក្លាស៊ិក។'
+                        : '16mm · Organic coarser emulsion for indie & archival warmth.'
+                      : activeGrain.stock === '35mm'
+                      ? language === 'km'
+                        ? '35mm · គ្រាប់ហ្វីលល្អិតស្មើ បែបរោងភាពយន្ត។'
+                        : '35mm · Fine silver-halide texture for theatrical cinema.'
+                      : language === 'km'
+                      ? 'ជ្រើសរើស 16mm ឬ 35mm ដើម្បីបន្ថែមវាយនភាពហ្វីលទាំងពេលមើល និងនាំចេញ។'
+                      : 'Select 16mm or 35mm to preview live and bake into exports.'}
+                  </p>
+                </div>
+              )}
+            </div>
+          )}
+
+          {aspectRatio === '9:16' && (
+            <button
+              type="button"
+              onClick={() => {
+                const order: ReelSafeZonePlatform[] = ['off', 'instagram', 'tiktok', 'youtube_shorts'];
+                const next = order[(order.indexOf(reelSafeZone) + 1) % order.length];
+                setReelSafeZone(next);
+              }}
+              title={
+                language === 'km'
+                  ? 'ប្ដូរស៊ុមសុវត្ថិភាព Reels / TikTok / Shorts'
+                  : 'Cycle Reels UI Safe-Zone Overlay'
+              }
+              className={`px-2 py-1.5 text-[11px] rounded-md border transition-colors whitespace-nowrap shrink-0 ${
+                reelSafeZone !== 'off'
+                  ? 'bg-emerald-500/15 border-emerald-400/40 text-emerald-300'
+                  : 'bg-[#181B22] border-white/8 text-zinc-400 hover:text-zinc-200'
+              }`}
+            >
+              {reelSafeZone === 'off'
+                ? 'Reels UI'
+                : reelSafeZone === 'instagram'
+                ? 'IG Zone'
+                : reelSafeZone === 'tiktok'
+                ? 'TikTok Zone'
+                : 'Shorts Zone'}
+            </button>
+          )}
+
           {brandOverlay?.logoUrl && onToggleBrandOverlay && (
             <button
               type="button"
@@ -718,7 +1086,43 @@ export const CinemaMonitor: React.FC<CinemaMonitorProps> = ({
             }
             className={`w-full h-full object-contain block ${compareSplit ? 'cursor-ew-resize' : 'cursor-pointer'}`}
           />
+          {clips.length === 0 && (
+            <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2 text-center px-6">
+              <Film className="w-7 h-7 text-zinc-600" />
+              <div className="text-xs font-medium text-zinc-300">
+                {language === 'km'
+                  ? 'ផ្ទុកវីដេអូ ឬរូបភាពដើម្បីចាប់ផ្ដើមកាត់ត'
+                  : 'Import video or images to start editing'}
+              </div>
+              <div className="text-[11px] text-zinc-500">
+                {language === 'km'
+                  ? 'ប្រើផ្ទាំង Media ខាងឆ្វេង ឬបើកម៉ឺនុយ Ring Tools (R)'
+                  : 'Use the Media panel on the left or press R for Ring Tools'}
+              </div>
+            </div>
+          )}
+          {bypassGrade && clips.length > 0 && (
+            <div className="pointer-events-none absolute top-3 left-3 px-2 py-0.5 rounded bg-black/75 border border-white/20 text-[10px] font-mono-tc font-semibold text-zinc-100 tracking-wide">
+              ORIGINAL
+            </div>
+          )}
+          {aspectRatio === '9:16' && <ReelSafeZoneOverlay platform={reelSafeZone} />}
         </div>
+
+        {onOpenRingTools && (
+          <button
+            type="button"
+            onClick={onOpenRingTools}
+            title={language === 'km' ? 'បើកម៉ឺនុយរង្វង់ Ring Tools (R)' : 'Open Ring Tools Dial (R)'}
+            className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#101217]/90 hover:bg-amber-400 text-amber-200 hover:text-zinc-950 border border-amber-400/35 shadow-xl text-[11px] font-semibold transition-colors z-20 absolute bottom-3 right-3 backdrop-blur-sm whitespace-nowrap"
+          >
+            <Disc className="w-3.5 h-3.5" />
+            <span>Ring Tools</span>
+            <kbd className="ml-0.5 px-1 py-0.2 rounded bg-white/10 text-[9px] font-mono-tc opacity-80">
+              R
+            </kbd>
+          </button>
+        )}
       </div>
 
       {/* Transport Bar */}

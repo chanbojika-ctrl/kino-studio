@@ -17,7 +17,29 @@ export const ModelsCreditsView: React.FC<ModelsCreditsViewProps> = ({
 }) => {
   const t = TRANSLATIONS[language];
 
+  const activeEngine = credits.preferredAiEngine ?? 'auto';
+
   const modelTable = [
+    {
+      name: 'Meta AI · Llama 4 Maverick',
+      modelId: 'Llama-4-Maverick-17B-128E-Instruct-FP8',
+      cost: '0 Flow credits',
+      availability: 'Active via META_AI_API_KEY or Smart Auto',
+      purpose:
+        language === 'km'
+          ? 'យុទ្ធសាស្ត្រ Meta Reels, Ads Copy និងភ្នាក់ងារដឹកនាំ'
+          : 'Meta Reels & FB Ads copy, creative hooks & director chat',
+    },
+    {
+      name: 'Meta AI · Llama 4 Scout',
+      modelId: 'Llama-4-Scout-17B-16E-Instruct-FP8',
+      cost: '0 Flow credits',
+      availability: 'Optional fast reasoning via META_AI_MODEL',
+      purpose:
+        language === 'km'
+          ? 'ពង្រីកគំនិតរឿងរហ័ស និងបំបែកអក្ខរាវិរុទ្ធ'
+          : 'High-speed story expansion & multi-platform localization',
+    },
     {
       name: 'Flow Agent / Director Chat',
       modelId: 'gemini-4-hydrogen',
@@ -137,6 +159,42 @@ export const ModelsCreditsView: React.FC<ModelsCreditsViewProps> = ({
                 ? 'CapCut និងកម្មវិធីនាំចេញខ្លះទាមទារគម្រោងបង់ប្រាក់សម្រាប់ Effects កម្រិតខ្ពស់។'
                 : 'Some effects and high-bitrate exports require a paid plan.'}
             </div>
+          </div>
+        </div>
+
+        {/* Active AI Reasoning Engine Switch */}
+        <div className="bg-[#12141A] border border-white/8 rounded-lg p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div>
+            <div className="text-sm font-semibold text-zinc-100">
+              {language === 'km' ? 'ម៉ាស៊ីនគិតវិភាគ AI ចម្បង (Meta AI & Gemini)' : 'Primary AI Reasoning Engine'}
+            </div>
+            <p className="text-xs text-zinc-400 mt-0.5">
+              {language === 'km'
+                ? 'ជ្រើសរើស Meta AI (Llama 4) ឬ Gemini 4 ឬប្រើ Smart Auto ដើម្បីភ្ជាប់ទាំងពីរដោយស្វ័យប្រវត្តិ។'
+                : 'Route Director Chat, Screenplay Expansion, and Meta Reels Ads through Meta Llama 4, Gemini 4, or Smart Auto.'}
+            </p>
+          </div>
+          <div className="flex items-center gap-1 p-1 rounded-md bg-[#0B0C0E] border border-white/10 shrink-0">
+            {(
+              [
+                { id: 'auto', labelKm: 'Smart Auto (Meta + Gemini)', labelEn: 'Smart Auto' },
+                { id: 'meta_llama', labelKm: 'Meta AI · Llama 4', labelEn: 'Meta Llama 4' },
+                { id: 'gemini', labelKm: 'Gemini 4 Hydrogen', labelEn: 'Gemini 4' },
+              ] as const
+            ).map((eng) => (
+              <button
+                key={eng.id}
+                type="button"
+                onClick={() => onChangeCredits({ preferredAiEngine: eng.id })}
+                className={`px-3 py-1.5 rounded text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  activeEngine === eng.id
+                    ? 'bg-amber-400 text-zinc-950 font-semibold'
+                    : 'text-zinc-300 hover:text-zinc-100'
+                }`}
+              >
+                {language === 'km' ? eng.labelKm : eng.labelEn}
+              </button>
+            ))}
           </div>
         </div>
 

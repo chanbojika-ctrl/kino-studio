@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Sliders,
   Palette,
@@ -18,29 +18,52 @@ import {
   Copy,
   ChevronLeft,
   ChevronRight,
+  Sparkles,
+  Wand2,
+  Layers,
+  Crop,
+  Sticker,
+  RefreshCw,
+  ClipboardCopy,
+  ClipboardPaste,
+  FlipHorizontal,
+  FlipVertical,
+  Eraser,
+  Music,
+  Upload,
+  Disc,
+  ArrowUpLeft,
 } from 'lucide-react';
 import {
   AudioTrackClip,
+  AudioVolumeClipboard,
   CameraMotion,
   CaptionStyle,
   CaptionStyleConfig,
   ColorGrade,
+  CutoutMode,
   FitMode,
   KeyframeEasing,
   Language,
   LutPresetId,
+  MaskShape,
+  OverlayBlendMode,
+  RingToolId,
   ShotClip,
   SubtitleCue,
   TransitionType,
 } from '../types/cinema';
-import { LUT_PRESETS } from '../data/starterProject';
+import { LUT_PRESETS, blendLutGrade } from '../data/starterProject';
+import { FilterPresetGrid } from './FilterPresetGrid';
 import { CAPTION_ACCENT_SWATCHES, CAPTION_EFFECT_PRESETS } from '../data/captionPresets';
+import { SVG_STICKER_PRESETS, getStickerDataUri } from '../data/svgStickers';
 import {
   KHMER_STAR_VOICES,
   findKhmerVoiceById,
   loadClonedVoices,
 } from '../data/khmerVoices';
-import { shapeVoiceAudioDataUrl } from '../utils/audioProcessor';
+import { enhanceVoiceAudioBlob, shapeVoiceAudioDataUrl } from '../utils/audioProcessor';
+import { SOUND_FX_LIBRARY, generateSfxWavBlob } from '../utils/sfxGenerator';
 import { saveBlobToMediaStore } from '../utils/mediaStore';
 import {
   evaluateClipTransform,
@@ -56,6 +79,7 @@ import { VideoScope } from './VideoScope';
 
 interface InspectorPanelProps {
   clip: ShotClip | null;
+  totalClipsCount: number;
   selectedAudioClip: AudioTrackClip | null;
   selectedSubtitleId: string | null;
   clipStartTime: number;
@@ -64,11 +88,23 @@ interface InspectorPanelProps {
   captionStyle: CaptionStyle;
   captionConfig?: CaptionStyleConfig;
   language: Language;
+  autoEditionLoading?: boolean;
+  autoEditionStatus?: string | null;
+  volumeClipboard: AudioVolumeClipboard | null;
+  activeFocusTool: RingToolId | null;
+  replaceRequestTick?: number;
+  onOpenRingTools: () => void;
+  onClearFocusTool: () => void;
+  onAutoEdition: () => void;
   onUpdateClip: (id: string, patch: Partial<ShotClip>) => void;
+  onDeleteClip: (id: string) => void;
   onUpdateAudioClip: (id: string, patch: Partial<AudioTrackClip>) => void;
   onSplitAudioAtPlayhead: (id: string) => void;
   onDuplicateAudioClip: (id: string) => void;
+  onDeleteAudioClip: (id: string) => void;
   onClearAudioSelection: () => void;
+  onCopyVolume: (vol: AudioVolumeClipboard) => void;
+  onApplyVolumeToAllAudio: (vol: AudioVolumeClipboard) => void;
   onApplyGradeToAll: (grade: ColorGrade) => void;
   onAddAudioClip: (audio: AudioTrackClip) => void;
   onAddSubtitle: (cue: SubtitleCue) => void;
@@ -87,6 +123,7 @@ const TITLE_SWATCHES = ['#F8FAFC', '#FCD34D', '#93C5FD', '#FDA4AF'];
 
 export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   clip,
+  totalClipsCount,
   selectedAudioClip,
   selectedSubtitleId,
   clipStartTime,
@@ -95,11 +132,23 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   captionStyle,
   captionConfig,
   language,
+  autoEditionLoading,
+  autoEditionStatus,
+  volumeClipboard,
+  activeFocusTool,
+  replaceRequestTick = 0,
+  onOpenRingTools,
+  onClearFocusTool,
+  onAutoEdition,
   onUpdateClip,
+  onDeleteClip,
   onUpdateAudioClip,
   onSplitAudioAtPlayhead,
   onDuplicateAudioClip,
+  onDeleteAudioClip,
   onClearAudioSelection,
+  onCopyVolume,
+  onApplyVolumeToAllAudio,
   onApplyGradeToAll,
   onAddAudioClip,
   onAddSubtitle,
@@ -114,21 +163,46 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onSeek,
 }) => {
   const t = TRANSLATIONS[language];
-  const [tab, setTab] = useState<'motion' | 'color' | 'text'>('motion');
+  const [tab, setTab] = useState<'motion' | 'fx' | 'color' | 'text'>('motion');
   const [shotVoiceId, setShotVoiceId] = useState<string>(KHMER_STAR_VOICES[0].id);
   const [clonedVoices, setClonedVoices] = useState(() => loadClonedVoices());
   const [generatingVo, setGeneratingVo] = useState(false);
   const [voMsg, setVoMsg] = useState<string | null>(null);
   const [smartCapLoading, setSmartCapLoading] = useState(false);
   const [smartCapStatus, setSmartCapStatus] = useState<string | null>(null);
+  const [voiceEnhancing, setVoiceEnhancing] = useState(false);
+  const [voiceEnhanceStatus, setVoiceEnhanceStatus] = useState<string | null>(null);
   const [orthoLoading, setOrthoLoading] = useState(false);
   const [orthoStatus, setOrthoStatus] = useState<string | null>(null);
+  const [selectedStickerId, setSelectedStickerId] = useState<string | null>(null);
+  const [busySfxId, setBusySfxId] = useState<string | null>(null);
+  const replaceMediaInputRef = useRef<HTMLInputElement | null>(null);
+  const overlayInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (selectedSubtitleId) {
       setTab('text');
     }
   }, [selectedSubtitleId]);
+
+  useEffect(() => {
+    if (!activeFocusTool) return;
+    if (['speed', 'transform', 'crop', 'opacity'].includes(activeFocusTool)) {
+      setTab('motion');
+    } else if (['retouch', 'cutout', 'mask', 'overlay', 'sticker', 'sfx'].includes(activeFocusTool)) {
+      setTab('fx');
+    } else if (activeFocusTool === 'color') {
+      setTab('color');
+    } else if (['caption', 'khmer_voice'].includes(activeFocusTool)) {
+      setTab('text');
+    }
+  }, [activeFocusTool]);
+
+  useEffect(() => {
+    if (replaceRequestTick > 0) {
+      replaceMediaInputRef.current?.click();
+    }
+  }, [replaceRequestTick]);
 
   useEffect(() => {
     if (tab === 'text') {
@@ -181,6 +255,34 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
       setOrthoStatus(err instanceof Error ? err.message : 'Unable to verify Khmer spelling.');
     } finally {
       setOrthoLoading(false);
+    }
+  };
+
+  const handleVoiceEnhanceAudioClip = async () => {
+    if (!selectedAudioClip?.audioUrl) return;
+    setVoiceEnhancing(true);
+    setVoiceEnhanceStatus(null);
+    try {
+      const { resolveMediaUrl } = await import('../utils/mediaStore');
+      const resolvedUrl = await resolveMediaUrl(selectedAudioClip.audioUrl);
+      const { wavBlob, durationSec } = await enhanceVoiceAudioBlob(resolvedUrl);
+      const persistedUrl = await saveBlobToMediaStore(wavBlob, `voice-enhanced-${Date.now()}`);
+      onUpdateAudioClip(selectedAudioClip.id, {
+        audioUrl: persistedUrl,
+        durationSec,
+        title: selectedAudioClip.title.includes('(Enhanced)')
+          ? selectedAudioClip.title
+          : `${selectedAudioClip.title} (Enhanced)`,
+      });
+      setVoiceEnhanceStatus(
+        language === 'km'
+          ? 'បានកែសំឡេងច្បាស់ Pro (កាត់សំឡេងរំខាន + លើកសំឡេងនិយាយ) រួចរាល់!'
+          : 'Studio Voice Enhance applied (85Hz cut, presence EQ & loudness boost)!'
+      );
+    } catch (err) {
+      setVoiceEnhanceStatus(err instanceof Error ? err.message : 'Unable to enhance audio.');
+    } finally {
+      setVoiceEnhancing(false);
     }
   };
 
@@ -248,14 +350,24 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             <Volume2 className="w-3.5 h-3.5" />
             <span>{language === 'km' ? 'កែសម្រួលត្រាក់សំឡេង' : 'Audio Track Mixer'}</span>
           </div>
-          <button
-            type="button"
-            onClick={onClearAudioSelection}
-            className="text-[11px] text-zinc-400 hover:text-zinc-100 flex items-center gap-1"
-          >
-            <ArrowLeft className="w-3 h-3" />
-            <span>{language === 'km' ? 'ឈុតវីដេអូ' : 'Shot'}</span>
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onOpenRingTools}
+              title={language === 'km' ? 'បើកម៉ឺនុយរង្វង់ Ring Tools (R)' : 'Open Ring Tools (R)'}
+              className="p-1 rounded-full bg-amber-400/12 hover:bg-amber-400 hover:text-zinc-950 border border-amber-400/35 text-amber-200 transition-colors"
+            >
+              <Disc className="w-3 h-3" />
+            </button>
+            <button
+              type="button"
+              onClick={onClearAudioSelection}
+              className="text-[11px] text-zinc-400 hover:text-zinc-100 flex items-center gap-1"
+            >
+              <ArrowLeft className="w-3 h-3" />
+              <span>{language === 'km' ? 'ឈុតវីដេអូ' : 'Shot'}</span>
+            </button>
+          </div>
         </div>
 
         <div className="flex-1 overflow-y-auto p-3.5 space-y-4">
@@ -359,10 +471,10 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             </button>
           </div>
 
-          <div>
-            <div className="flex justify-between text-xs text-zinc-300 mb-1">
+          <div className="space-y-2">
+            <div className="flex justify-between text-xs text-zinc-300">
               <span>{language === 'km' ? 'កម្រិតសំឡេង' : 'Track Gain / Volume'}</span>
-              <span className="font-mono-tc text-emerald-300">
+              <span className="font-mono-tc tabular-nums text-emerald-300">
                 {Math.round(selectedAudioClip.volume * 100)}%
               </span>
             </div>
@@ -377,6 +489,54 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               }
               className="w-full"
             />
+            <div className="grid grid-cols-3 gap-1.5">
+              <button
+                type="button"
+                onClick={() =>
+                  onCopyVolume({
+                    volume: selectedAudioClip.volume,
+                    fadeInSec: selectedAudioClip.fadeInSec,
+                    fadeOutSec: selectedAudioClip.fadeOutSec,
+                  })
+                }
+                className="py-1 px-1.5 bg-[#161922] hover:bg-zinc-800 border border-white/10 rounded text-[10px] text-zinc-200 flex items-center justify-center gap-1 whitespace-nowrap"
+                title={language === 'km' ? 'ចម្លងកម្រិតសំឡេង' : 'Copy Volume & Fades'}
+              >
+                <ClipboardCopy className="w-3 h-3 text-amber-300" />
+                <span>{language === 'km' ? 'ចម្លង Vol' : 'Copy Vol'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={!volumeClipboard}
+                onClick={() =>
+                  volumeClipboard &&
+                  onUpdateAudioClip(selectedAudioClip.id, {
+                    volume: volumeClipboard.volume,
+                    fadeInSec: volumeClipboard.fadeInSec ?? selectedAudioClip.fadeInSec,
+                    fadeOutSec: volumeClipboard.fadeOutSec ?? selectedAudioClip.fadeOutSec,
+                  })
+                }
+                className="py-1 px-1.5 bg-[#161922] hover:bg-zinc-800 disabled:opacity-40 border border-white/10 rounded text-[10px] text-emerald-300 flex items-center justify-center gap-1 whitespace-nowrap"
+                title={language === 'km' ? 'បិទភ្ជាប់កម្រិតសំឡេង' : 'Paste Copied Volume'}
+              >
+                <ClipboardPaste className="w-3 h-3" />
+                <span>{language === 'km' ? 'បិទភ្ជាប់' : 'Paste Vol'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onApplyVolumeToAllAudio({
+                    volume: selectedAudioClip.volume,
+                    fadeInSec: selectedAudioClip.fadeInSec,
+                    fadeOutSec: selectedAudioClip.fadeOutSec,
+                  })
+                }
+                className="py-1 px-1.5 bg-[#161922] hover:bg-zinc-800 border border-white/10 rounded text-[10px] text-zinc-300 flex items-center justify-center whitespace-nowrap"
+                title={language === 'km' ? 'អនុវត្តលើគ្រប់សំឡេង' : 'Apply Volume to All'}
+              >
+                <span>{language === 'km' ? 'ទាំងអស់' : 'Apply All'}</span>
+              </button>
+            </div>
           </div>
 
           <div className="grid grid-cols-2 gap-2.5">
@@ -418,7 +578,32 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
 
           {selectedAudioClip.audioUrl && (
             <div className="pt-3 border-t border-white/8 space-y-2">
-              <div className="text-[11px] text-zinc-400">
+              <button
+                type="button"
+                onClick={handleVoiceEnhanceAudioClip}
+                disabled={voiceEnhancing}
+                className="w-full py-2 px-3 bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/45 disabled:opacity-50 text-emerald-200 font-semibold rounded text-xs flex items-center justify-center gap-1.5 transition-colors"
+              >
+                {voiceEnhancing ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Sparkles className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {voiceEnhancing
+                    ? language === 'km'
+                      ? 'កំពុងកែសំឡេងឱ្យច្បាស់...'
+                      : 'Enhancing Voice Clarity...'
+                    : language === 'km'
+                    ? 'កែសំឡេងច្បាស់ (Voice Enhance)'
+                    : 'Voice Enhance (Studio Clarity)'}
+                </span>
+              </button>
+              {voiceEnhanceStatus && (
+                <div className="text-[11px] text-emerald-300 leading-relaxed">{voiceEnhanceStatus}</div>
+              )}
+
+              <div className="text-[11px] text-zinc-400 pt-1">
                 {language === 'km'
                   ? 'ស្ដាប់សំឡេងដោយ AI ហើយបំបែកជាអក្សររត់ត្រូវពេលវេលាស្វ័យប្រវត្តិ៖'
                   : 'Listen to this audio clip and auto-sync timed captions on S1:'}
@@ -449,6 +634,17 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               )}
             </div>
           )}
+
+          <div className="pt-2 border-t border-white/8">
+            <button
+              type="button"
+              onClick={() => onDeleteAudioClip(selectedAudioClip.id)}
+              className="w-full py-1.5 px-3 rounded border border-red-500/35 bg-red-950/35 hover:bg-red-950/65 text-red-300 text-xs font-medium flex items-center justify-center gap-1.5 transition-colors"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>{language === 'km' ? 'លុបសំឡេងនេះ (Delete)' : 'Delete Audio Clip'}</span>
+            </button>
+          </div>
         </div>
       </aside>
     );
@@ -517,87 +713,291 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
     ? Math.max(0, Number((clip.sourceDurationSec - 1).toFixed(1)))
     : 60;
 
+  const handleReplaceMediaFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !clip) return;
+    const uniqueSuffix = `replace-${Date.now()}`;
+    const persistedUrl = await saveBlobToMediaStore(file, uniqueSuffix);
+    if (file.type.startsWith('video/')) {
+      const tempObjUrl = URL.createObjectURL(file);
+      const vid = document.createElement('video');
+      vid.src = tempObjUrl;
+      vid.onloadedmetadata = () => {
+        const naturalDur = Math.max(1.5, Number((vid.duration || clip.durationSec).toFixed(1)));
+        onUpdateClip(clip.id, {
+          mediaType: 'video',
+          mediaUrl: persistedUrl,
+          sourceDurationSec: naturalDur,
+          trimStartSec: 0,
+        });
+        URL.revokeObjectURL(tempObjUrl);
+      };
+      vid.onerror = () => {
+        onUpdateClip(clip.id, { mediaType: 'video', mediaUrl: persistedUrl, trimStartSec: 0 });
+        URL.revokeObjectURL(tempObjUrl);
+      };
+    } else if (file.type.startsWith('image/')) {
+      onUpdateClip(clip.id, {
+        mediaType: 'image',
+        mediaUrl: persistedUrl,
+        sourceDurationSec: undefined,
+        trimStartSec: 0,
+      });
+    }
+  };
+
+  const handleUploadOverlayImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !clip || !file.type.startsWith('image/')) return;
+    const persistedUrl = await saveBlobToMediaStore(file, `overlay-${Date.now()}`);
+    onUpdateClip(clip.id, {
+      overlay: {
+        url: persistedUrl,
+        name: file.name,
+        xPct: clip.overlay?.xPct ?? 50,
+        yPct: clip.overlay?.yPct ?? 50,
+        scalePct: clip.overlay?.scalePct ?? 42,
+        opacity: clip.overlay?.opacity ?? 0.9,
+        blendMode: clip.overlay?.blendMode ?? 'screen',
+      },
+    });
+  };
+
+  const showSection = (id: RingToolId) => !activeFocusTool || activeFocusTool === id;
+
   return (
-    <aside className="w-[300px] bg-[#101217] flex flex-col shrink-0 min-h-0">
-      <div className="p-2.5 border-b border-white/8 flex items-center gap-1 bg-[#12151B] shrink-0">
+    <aside className="w-[312px] bg-[#101217] flex flex-col shrink-0 min-h-0">
+      {/* Clean Tab Strip */}
+      <div className="p-2 border-b border-white/8 grid grid-cols-4 gap-1 bg-[#12151B] shrink-0">
         <button
           type="button"
-          onClick={() => setTab('motion')}
-          className={`flex-1 py-1.5 px-2 text-xs font-medium rounded flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
+          onClick={() => {
+            onClearFocusTool();
+            setTab('motion');
+          }}
+          className={`py-1.5 px-1.5 text-[11px] font-medium rounded flex items-center justify-center gap-1 transition-colors whitespace-nowrap ${
             tab === 'motion'
               ? 'bg-[#20242E] text-amber-300'
               : 'text-zinc-400 hover:text-zinc-200'
           }`}
         >
           <Sliders className="w-3.5 h-3.5 shrink-0" />
-          <span>{language === 'km' ? 'កាត់ត & ប្លង់' : 'Edit'}</span>
+          <span>{language === 'km' ? 'កែ & កាត់' : 'Edit'}</span>
         </button>
         <button
           type="button"
-          onClick={() => setTab('color')}
-          className={`flex-1 py-1.5 px-2 text-xs font-medium rounded flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
+          onClick={() => {
+            onClearFocusTool();
+            setTab('fx');
+          }}
+          className={`py-1.5 px-1.5 text-[11px] font-medium rounded flex items-center justify-center gap-1 transition-colors whitespace-nowrap ${
+            tab === 'fx'
+              ? 'bg-[#20242E] text-amber-300'
+              : 'text-zinc-400 hover:text-zinc-200'
+          }`}
+        >
+          <Layers className="w-3.5 h-3.5 shrink-0" />
+          <span>{language === 'km' ? 'FX & ម៉ាស' : 'FX'}</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            onClearFocusTool();
+            setTab('color');
+          }}
+          className={`py-1.5 px-1.5 text-[11px] font-medium rounded flex items-center justify-center gap-1 transition-colors whitespace-nowrap ${
             tab === 'color'
               ? 'bg-[#20242E] text-amber-300'
               : 'text-zinc-400 hover:text-zinc-200'
           }`}
         >
           <Palette className="w-3.5 h-3.5 shrink-0" />
-          <span>{language === 'km' ? 'កែពណ៌' : 'Color'}</span>
+          <span>{language === 'km' ? 'ពណ៌' : 'Color'}</span>
         </button>
         <button
           type="button"
-          onClick={() => setTab('text')}
-          className={`flex-1 py-1.5 px-2 text-xs font-medium rounded flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
+          onClick={() => {
+            onClearFocusTool();
+            setTab('text');
+          }}
+          className={`py-1.5 px-1.5 text-[11px] font-medium rounded flex items-center justify-center gap-1 transition-colors whitespace-nowrap ${
             tab === 'text'
               ? 'bg-[#20242E] text-amber-300'
               : 'text-zinc-400 hover:text-zinc-200'
           }`}
         >
           <TypeIcon className="w-3.5 h-3.5 shrink-0" />
-          <span>{language === 'km' ? 'អក្សរ' : 'Titles'}</span>
+          <span>{language === 'km' ? 'អក្សរ' : 'Text'}</span>
         </button>
       </div>
 
-      <div className="flex-1 overflow-y-auto p-3.5 space-y-4">
-        <div className="pb-2.5 border-b border-white/8">
-          <div className="text-xs font-semibold text-zinc-100 truncate">{clip.title}</div>
-          <div className="text-[11px] font-mono-tc text-zinc-500 mt-0.5 truncate">
-            {clip.shotSize} · {clip.lens} · {clip.mediaType === 'video' ? 'VIDEO' : 'STILL'}
+      {/* Ring Tools Launcher & Focused Drawer Header */}
+      <div className="px-3 py-2 border-b border-white/8 bg-[#12151C] flex items-center justify-between gap-2 shrink-0">
+        <input
+          ref={replaceMediaInputRef}
+          type="file"
+          accept="image/*,video/*"
+          onChange={handleReplaceMediaFile}
+          className="hidden"
+        />
+        <button
+          type="button"
+          onClick={onOpenRingTools}
+          className="px-2.5 py-1.5 rounded-full bg-amber-400/14 hover:bg-amber-400 hover:text-zinc-950 border border-amber-400/40 text-amber-200 text-[11px] font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+          title={language === 'km' ? 'បើកម៉ឺនុយរង្វង់ Ring Tools (R)' : 'Open Ring Tools Dial (R)'}
+        >
+          <Disc className="w-3.5 h-3.5" />
+          <span>{language === 'km' ? 'Ring Tools' : 'Ring Tools'}</span>
+        </button>
+
+        {activeFocusTool ? (
+          <button
+            type="button"
+            onClick={onClearFocusTool}
+            className="px-2 py-1 rounded text-[11px] text-zinc-300 hover:text-amber-300 flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors"
+          >
+            <ArrowUpLeft className="w-3 h-3" />
+            <span>{language === 'km' ? 'បង្ហាញទាំងអស់' : 'Show All'}</span>
+          </button>
+        ) : (
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              disabled={autoEditionLoading}
+              onClick={onAutoEdition}
+              title={language === 'km' ? 'កាត់តស្វ័យប្រវត្តិ (Auto Edition)' : 'AI Auto Edition'}
+              className="p-1.5 rounded bg-[#1A1E28] hover:bg-zinc-800 border border-white/8 text-amber-300 disabled:opacity-45 transition-colors"
+            >
+              {autoEditionLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Wand2 className="w-3.5 h-3.5" />}
+            </button>
+            <button
+              type="button"
+              onClick={() => replaceMediaInputRef.current?.click()}
+              title={language === 'km' ? 'ប្ដូររូបភាព ឬវីដេអូ' : 'Replace Media'}
+              className="p-1.5 rounded bg-[#1A1E28] hover:bg-zinc-800 border border-white/8 text-sky-300 transition-colors"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              disabled={totalClipsCount <= 1}
+              onClick={() => onDeleteClip(clip.id)}
+              title={language === 'km' ? 'លុបឈុតនេះ' : 'Delete Shot'}
+              className="p-1.5 rounded bg-[#1A1E28] hover:bg-red-950/60 disabled:opacity-35 border border-white/8 text-red-300 transition-colors"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
           </div>
+        )}
+      </div>
+
+      {autoEditionStatus && (
+        <div className="px-3 py-1.5 bg-amber-400/10 border-b border-amber-400/25 text-[10px] text-amber-200 leading-snug shrink-0">
+          {autoEditionStatus}
+        </div>
+      )}
+
+      <div className="flex-1 overflow-y-auto p-3.5 space-y-4">
+        <div className="pb-2.5 border-b border-white/8 flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="text-xs font-semibold text-zinc-100 truncate">{clip.title}</div>
+            <div className="text-[11px] font-mono-tc text-zinc-500 mt-0.5 truncate">
+              {clip.shotSize} · {clip.lens} · {clip.mediaType === 'video' ? 'VIDEO' : 'STILL'}
+            </div>
+          </div>
+          {volumeClipboard && (
+            <button
+              type="button"
+              onClick={() =>
+                onUpdateClip(clip.id, {
+                  videoVolume: volumeClipboard.volume,
+                  videoMuted: Boolean(volumeClipboard.muted),
+                  fadeInSec: volumeClipboard.fadeInSec ?? clip.fadeInSec,
+                  fadeOutSec: volumeClipboard.fadeOutSec ?? clip.fadeOutSec,
+                })
+              }
+              title={language === 'km' ? 'បិទភ្ជាប់កម្រិតសំឡេងដែលបានចម្លង' : 'Paste Copied Volume'}
+              className="px-1.5 py-1 rounded bg-emerald-500/15 border border-emerald-400/35 text-[10px] text-emerald-300 flex items-center gap-1 shrink-0 whitespace-nowrap"
+            >
+              <ClipboardPaste className="w-3 h-3" />
+              <span>Paste Vol</span>
+            </button>
+          )}
         </div>
 
         {tab === 'motion' && (
-          <div className="space-y-3.5">
-            <div>
-              <div className="flex justify-between items-center text-xs text-zinc-300 mb-1">
-                <span>{t.duration}</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={120}
-                  step={0.5}
-                  value={clip.durationSec}
-                  onChange={(e) =>
-                    onUpdateClip(clip.id, {
-                      durationSec: Math.max(1, Math.min(120, Number(e.target.value) || 1)),
-                    })
-                  }
-                  className="w-16 bg-[#161922] border border-white/10 rounded px-1.5 py-0.5 text-right font-mono-tc text-xs text-amber-300"
-                />
-              </div>
-              <input
-                type="range"
-                min={1}
-                max={60}
-                step={0.5}
-                value={Math.min(60, clip.durationSec)}
-                onChange={(e) => onUpdateClip(clip.id, { durationSec: Number(e.target.value) })}
-                className="w-full"
-              />
-            </div>
+          <div className="space-y-4">
+            {showSection('speed') && (
+              <>
+                <div>
+                  <div className="flex justify-between items-center text-xs text-zinc-300 mb-1">
+                    <span>{t.duration}</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={120}
+                      step={0.5}
+                      value={clip.durationSec}
+                      onChange={(e) =>
+                        onUpdateClip(clip.id, {
+                          durationSec: Math.max(1, Math.min(120, Number(e.target.value) || 1)),
+                        })
+                      }
+                      className="w-16 bg-[#161922] border border-white/10 rounded px-1.5 py-0.5 text-right font-mono-tc text-xs text-amber-300"
+                    />
+                  </div>
+                  <input
+                    type="range"
+                    min={1}
+                    max={60}
+                    step={0.5}
+                    value={Math.min(60, clip.durationSec)}
+                    onChange={(e) => onUpdateClip(clip.id, { durationSec: Number(e.target.value) })}
+                    className="w-full"
+                  />
+                </div>
 
-            {clip.mediaType === 'video' && (
-              <div className="p-2.5 rounded-md bg-[#14171F] border border-white/8 space-y-2.5">
+                {/* Universal Speed Tool (0.25x - 4.0x for Video & Motion) */}
+                <div className="pt-3 border-t border-white/6 space-y-2">
+                  <div className="flex justify-between text-xs text-zinc-200">
+                    <span>{language === 'km' ? 'ល្បឿន (Speed)' : 'Clip Speed'}</span>
+                    <span className="font-mono-tc tabular-nums text-amber-300">
+                      {(clip.playbackRate ?? 1).toFixed(2)}x
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-5 gap-1">
+                    {[0.5, 1, 1.5, 2, 4].map((spd) => (
+                      <button
+                        key={spd}
+                        type="button"
+                        onClick={() => onUpdateClip(clip.id, { playbackRate: spd })}
+                        className={`py-1 rounded text-[10px] font-mono-tc border transition-colors ${
+                          (clip.playbackRate ?? 1) === spd
+                            ? 'bg-amber-400/20 border-amber-400 text-amber-200'
+                            : 'bg-[#161922] border-white/8 text-zinc-400 hover:text-zinc-200'
+                        }`}
+                      >
+                        {spd}x
+                      </button>
+                    ))}
+                  </div>
+                  <input
+                    type="range"
+                    min={0.25}
+                    max={4}
+                    step={0.25}
+                    value={clip.playbackRate ?? 1}
+                    onChange={(e) => onUpdateClip(clip.id, { playbackRate: Number(e.target.value) })}
+                    className="w-full"
+                  />
+                </div>
+              </>
+            )}
+
+            {!activeFocusTool && clip.mediaType === 'video' && (
+              <div className="pt-3 border-t border-white/6 space-y-2.5">
                 <div>
                   <div className="flex justify-between text-[11px] text-zinc-300 mb-1">
                     <span>{language === 'km' ? 'ចាប់ផ្ដើមពីវិនាទី (Trim In)' : 'Video In-Point (Trim Start)'}</span>
@@ -614,53 +1014,39 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   />
                 </div>
 
-                <div>
-                  <div className="flex justify-between text-[11px] text-zinc-300 mb-1">
-                    <span>{language === 'km' ? 'ល្បឿនវីដេអូ' : 'Playback Speed'}</span>
-                    <span className="font-mono-tc text-amber-300">{(clip.playbackRate ?? 1).toFixed(2)}x</span>
-                  </div>
-                  <div className="grid grid-cols-4 gap-1 mb-1.5">
-                    {[0.5, 1, 1.5, 2].map((spd) => (
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px] text-zinc-300">
+                    <span>{language === 'km' ? 'សំឡេងដើមវីដេអូ' : 'Original Video Audio'}</span>
+                    <div className="flex items-center gap-1">
                       <button
-                        key={spd}
                         type="button"
-                        onClick={() => onUpdateClip(clip.id, { playbackRate: spd })}
-                        className={`py-1 rounded text-[10px] font-mono-tc border transition-colors ${
-                          (clip.playbackRate ?? 1) === spd
-                            ? 'bg-amber-400/20 border-amber-400 text-amber-200'
-                            : 'bg-[#101217] border-white/8 text-zinc-400 hover:text-zinc-200'
+                        onClick={() =>
+                          onCopyVolume({
+                            volume: clip.videoVolume ?? 1,
+                            fadeInSec: clip.fadeInSec,
+                            fadeOutSec: clip.fadeOutSec,
+                            muted: Boolean(clip.videoMuted),
+                          })
+                        }
+                        title={language === 'km' ? 'ចម្លងកម្រិតសំឡេង' : 'Copy Volume'}
+                        className="px-1.5 py-0.5 rounded border bg-[#161922] border-white/10 text-[10px] text-zinc-300 hover:text-amber-300 flex items-center gap-1"
+                      >
+                        <ClipboardCopy className="w-2.5 h-2.5" />
+                        <span>Copy</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onUpdateClip(clip.id, { videoMuted: !clip.videoMuted })}
+                        className={`px-1.5 py-0.5 rounded border text-[10px] flex items-center gap-1 ${
+                          clip.videoMuted
+                            ? 'bg-red-500/15 border-red-400/40 text-red-300'
+                            : 'bg-[#161922] border-white/10 text-zinc-300'
                         }`}
                       >
-                        {spd}x
+                        {clip.videoMuted ? <VolumeX className="w-3 h-3" /> : <Volume2 className="w-3 h-3" />}
+                        <span>{clip.videoMuted ? (language === 'km' ? 'បិទ' : 'Muted') : `${Math.round((clip.videoVolume ?? 1) * 100)}%`}</span>
                       </button>
-                    ))}
-                  </div>
-                  <input
-                    type="range"
-                    min={0.25}
-                    max={2.5}
-                    step={0.25}
-                    value={clip.playbackRate ?? 1}
-                    onChange={(e) => onUpdateClip(clip.id, { playbackRate: Number(e.target.value) })}
-                    className="w-full"
-                  />
-                </div>
-
-                <div>
-                  <div className="flex items-center justify-between text-[11px] text-zinc-300 mb-1">
-                    <span>{language === 'km' ? 'សំឡេងដើមវីដេអូ' : 'Original Video Audio'}</span>
-                    <button
-                      type="button"
-                      onClick={() => onUpdateClip(clip.id, { videoMuted: !clip.videoMuted })}
-                      className={`px-1.5 py-0.5 rounded border text-[10px] flex items-center gap-1 ${
-                        clip.videoMuted
-                          ? 'bg-red-500/15 border-red-400/40 text-red-300'
-                          : 'bg-[#101217] border-white/10 text-zinc-300'
-                      }`}
-                    >
-                      {clip.videoMuted ? <VolumeX className="w-3 h-3" /> : <Volume2 className="w-3 h-3" />}
-                      <span>{clip.videoMuted ? (language === 'km' ? 'បិទ' : 'Muted') : `${Math.round((clip.videoVolume ?? 1) * 100)}%`}</span>
-                    </button>
+                    </div>
                   </div>
                   <input
                     type="range"
@@ -677,7 +1063,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             )}
 
             {/* Framing & Transform + Keyframe Interpolation (Opacity & Scale) */}
-            {(() => {
+            {(showSection('transform') || showSection('opacity')) && (() => {
               const localTime = Number(
                 Math.max(0, Math.min(clip.durationSec, currentTime - clipStartTime)).toFixed(2)
               );
@@ -728,7 +1114,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               };
 
               return (
-                <div className="p-2.5 rounded-md bg-[#14171F] border border-white/8 space-y-2.5">
+                <div className="pt-3 border-t border-white/6 space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-medium text-zinc-200 truncate">
                       {language === 'km' ? 'ស៊ុម ពង្រីក & ភាពថ្លា' : 'Transform & Keyframes'}
@@ -761,6 +1147,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                             panY: 0,
                             rotationDeg: 0,
                             flipH: false,
+                            flipV: false,
                             keyframes: [],
                           })
                         }
@@ -1093,137 +1480,874 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                     </button>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => onUpdateClip(clip.id, { flipH: !clip.flipH })}
-                    className={`w-full py-1.5 px-2 rounded border text-xs transition-colors ${
-                      clip.flipH
-                        ? 'bg-amber-400/15 border-amber-400/50 text-amber-200'
-                        : 'bg-[#101217] border-white/10 text-zinc-300 hover:border-white/25'
-                    }`}
-                  >
-                    {language === 'km' ? 'ត្រឡប់រូបភាពឆ្វេង-ស្ដាំ (Flip H)' : 'Flip Horizontal Mirror'}
-                  </button>
+                  {/* Mirror Flip H + Flip V */}
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => onUpdateClip(clip.id, { flipH: !clip.flipH })}
+                      className={`py-1.5 px-2 rounded border text-[11px] flex items-center justify-center gap-1 transition-colors ${
+                        clip.flipH
+                          ? 'bg-amber-400/15 border-amber-400/50 text-amber-200'
+                          : 'bg-[#101217] border-white/10 text-zinc-300 hover:border-white/25'
+                      }`}
+                    >
+                      <FlipHorizontal className="w-3.5 h-3.5" />
+                      <span>{language === 'km' ? 'ឆ្លុះឆ្វេង-ស្ដាំ' : 'Mirror H'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onUpdateClip(clip.id, { flipV: !clip.flipV })}
+                      className={`py-1.5 px-2 rounded border text-[11px] flex items-center justify-center gap-1 transition-colors ${
+                        clip.flipV
+                          ? 'bg-amber-400/15 border-amber-400/50 text-amber-200'
+                          : 'bg-[#101217] border-white/10 text-zinc-300 hover:border-white/25'
+                      }`}
+                    >
+                      <FlipVertical className="w-3.5 h-3.5" />
+                      <span>{language === 'km' ? 'ឆ្លុះលើ-ក្រោម' : 'Mirror V'}</span>
+                    </button>
+                  </div>
                 </div>
               );
             })()}
 
-            <div>
-              <label className="block text-xs text-zinc-300 mb-1.5">{t.cameraMove}</label>
-              <select
-                value={clip.cameraMove}
-                onChange={(e) => onUpdateClip(clip.id, { cameraMove: e.target.value as CameraMotion })}
-                className="w-full bg-[#161922] border border-white/10 rounded px-2.5 py-1.5 text-xs text-zinc-100"
-              >
-                <option value="dolly_in">Dolly In (Push Forward)</option>
-                <option value="dolly_out">Dolly Out (Pull Back)</option>
-                <option value="pan_left">Pan Left</option>
-                <option value="pan_right">Pan Right</option>
-                <option value="handheld">Handheld Organic Drift</option>
-                <option value="static">Static Tripod Lock</option>
-              </select>
-            </div>
-
-            <div>
-              <div className="flex justify-between text-xs text-zinc-300 mb-1">
-                <span>{language === 'km' ? 'កម្លាំងចលនា' : 'Motion Intensity'}</span>
-                <span className="font-mono-tc text-zinc-400">{clip.motionIntensity}%</span>
+            {/* Frame Crop Controls */}
+            {showSection('crop') && (
+              <div className="pt-3 border-t border-white/6 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-medium text-zinc-200 flex items-center gap-1.5">
+                    <Crop className="w-3.5 h-3.5 text-amber-400" />
+                    <span>{language === 'km' ? 'កាត់ស៊ុមរូបភាព (Crop)' : 'Frame Crop'}</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateClip(clip.id, { crop: { top: 0, right: 0, bottom: 0, left: 0 } })
+                    }
+                    className="text-[10px] text-zinc-400 hover:text-amber-300"
+                  >
+                    {language === 'km' ? 'ស៊ុមដើម' : 'Reset'}
+                  </button>
+                </div>
+                <div className="grid grid-cols-4 gap-1">
+                  {[
+                    { label: 'Free', crop: { top: 0, right: 0, bottom: 0, left: 0 } },
+                    { label: '16:9', crop: { top: 12, right: 0, bottom: 12, left: 0 } },
+                    { label: '9:16', crop: { top: 0, right: 24, bottom: 0, left: 24 } },
+                    { label: '1:1', crop: { top: 0, right: 16, bottom: 0, left: 16 } },
+                  ].map((preset) => (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      onClick={() => onUpdateClip(clip.id, { crop: preset.crop })}
+                      className="py-1 rounded bg-[#161922] hover:bg-zinc-800 border border-white/8 text-[10px] font-mono-tc text-zinc-300"
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  {(
+                    [
+                      { key: 'top', label: language === 'km' ? 'លើ' : 'Top' },
+                      { key: 'bottom', label: language === 'km' ? 'ក្រោម' : 'Bottom' },
+                      { key: 'left', label: language === 'km' ? 'ឆ្វេង' : 'Left' },
+                      { key: 'right', label: language === 'km' ? 'ស្ដាំ' : 'Right' },
+                    ] as const
+                  ).map((edge) => (
+                    <div key={edge.key}>
+                      <div className="flex justify-between text-[10px] text-zinc-400">
+                        <span>{edge.label}</span>
+                        <span className="font-mono-tc tabular-nums">{clip.crop?.[edge.key] ?? 0}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={42}
+                        value={clip.crop?.[edge.key] ?? 0}
+                        onChange={(e) =>
+                          onUpdateClip(clip.id, {
+                            crop: {
+                              top: clip.crop?.top ?? 0,
+                              right: clip.crop?.right ?? 0,
+                              bottom: clip.crop?.bottom ?? 0,
+                              left: clip.crop?.left ?? 0,
+                              [edge.key]: Number(e.target.value),
+                            },
+                          })
+                        }
+                        className="w-full"
+                      />
+                    </div>
+                  ))}
+                </div>
               </div>
-              <input
-                type="range"
-                min={0}
-                max={100}
-                value={clip.motionIntensity}
-                onChange={(e) => onUpdateClip(clip.id, { motionIntensity: Number(e.target.value) })}
-                className="w-full"
-              />
-            </div>
+            )}
 
-            <div className="space-y-2">
-              <label className="block text-xs text-zinc-300">{t.transition}</label>
-              <select
-                value={clip.transitionIn}
-                onChange={(e) => onUpdateClip(clip.id, { transitionIn: e.target.value as TransitionType })}
-                className="w-full bg-[#161922] border border-white/10 rounded px-2.5 py-1.5 text-xs text-zinc-100"
-              >
-                <option value="cut">Hard Cut</option>
-                <option value="crossfade">Crossfade Dissolve</option>
-                <option value="dip_black">Dip to Black</option>
-                <option value="wipe_left">Cinema Wipe</option>
-                <option value="slide_left">Slide Push Left</option>
-              </select>
-              {clip.transitionIn !== 'cut' && (
+            {!activeFocusTool && (
+              <>
+                <div className="pt-3 border-t border-white/6">
+                  <label className="block text-xs text-zinc-300 mb-1.5">{t.cameraMove}</label>
+                  <select
+                    value={clip.cameraMove}
+                    onChange={(e) => onUpdateClip(clip.id, { cameraMove: e.target.value as CameraMotion })}
+                    className="w-full bg-[#161922] border border-white/10 rounded px-2.5 py-1.5 text-xs text-zinc-100"
+                  >
+                    <option value="dolly_in">Dolly In (Push Forward)</option>
+                    <option value="dolly_out">Dolly Out (Pull Back)</option>
+                    <option value="pan_left">Pan Left</option>
+                    <option value="pan_right">Pan Right</option>
+                    <option value="handheld">Handheld Organic Drift</option>
+                    <option value="static">Static Tripod Lock</option>
+                  </select>
+                </div>
+
                 <div>
-                  <div className="flex justify-between text-[11px] text-zinc-400 mb-0.5">
-                    <span>{language === 'km' ? 'រយៈពេលប្ដូរឈុត' : 'Transition Duration'}</span>
-                    <span className="font-mono-tc">{(clip.transitionDurationSec ?? 0.6).toFixed(1)}s</span>
+                  <div className="flex justify-between text-xs text-zinc-300 mb-1">
+                    <span>{language === 'km' ? 'កម្លាំងចលនា' : 'Motion Intensity'}</span>
+                    <span className="font-mono-tc text-zinc-400">{clip.motionIntensity}%</span>
                   </div>
                   <input
                     type="range"
-                    min={0.2}
-                    max={2.0}
-                    step={0.1}
-                    value={clip.transitionDurationSec ?? 0.6}
-                    onChange={(e) => onUpdateClip(clip.id, { transitionDurationSec: Number(e.target.value) })}
+                    min={0}
+                    max={100}
+                    value={clip.motionIntensity}
+                    onChange={(e) => onUpdateClip(clip.id, { motionIntensity: Number(e.target.value) })}
+                    className="w-full"
+                  />
+                </div>
+
+                <div className="space-y-2">
+                  <label className="block text-xs text-zinc-300">{t.transition}</label>
+                  <select
+                    value={clip.transitionIn}
+                    onChange={(e) => onUpdateClip(clip.id, { transitionIn: e.target.value as TransitionType })}
+                    className="w-full bg-[#161922] border border-white/10 rounded px-2.5 py-1.5 text-xs text-zinc-100"
+                  >
+                    <option value="cut">Hard Cut</option>
+                    <option value="crossfade">Crossfade Dissolve</option>
+                    <option value="dip_black">Dip to Black</option>
+                    <option value="wipe_left">Cinema Wipe</option>
+                    <option value="slide_left">Slide Push Left</option>
+                  </select>
+                  {clip.transitionIn !== 'cut' && (
+                    <div>
+                      <div className="flex justify-between text-[11px] text-zinc-400 mb-0.5">
+                        <span>{language === 'km' ? 'រយៈពេលប្ដូរឈុត' : 'Transition Duration'}</span>
+                        <span className="font-mono-tc">{(clip.transitionDurationSec ?? 0.6).toFixed(1)}s</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.2}
+                        max={2.0}
+                        step={0.1}
+                        value={clip.transitionDurationSec ?? 0.6}
+                        onChange={(e) => onUpdateClip(clip.id, { transitionDurationSec: Number(e.target.value) })}
+                        className="w-full"
+                      />
+                    </div>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <div className="flex justify-between text-[11px] text-zinc-400 mb-0.5">
+                      <span>{language === 'km' ? 'បើកពន្លឺដើមឈុត' : 'Fade In'}</span>
+                      <span className="font-mono-tc">{(clip.fadeInSec ?? 0).toFixed(1)}s</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={2}
+                      step={0.2}
+                      value={clip.fadeInSec ?? 0}
+                      onChange={(e) => onUpdateClip(clip.id, { fadeInSec: Number(e.target.value) })}
+                      className="w-full"
+                    />
+                  </div>
+                  <div>
+                    <div className="flex justify-between text-[11px] text-zinc-400 mb-0.5">
+                      <span>{language === 'km' ? 'បន្ថយងងឹតចុងឈុត' : 'Fade Out'}</span>
+                      <span className="font-mono-tc">{(clip.fadeOutSec ?? 0).toFixed(1)}s</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={2}
+                      step={0.2}
+                      value={clip.fadeOutSec ?? 0}
+                      onChange={(e) => onUpdateClip(clip.id, { fadeOutSec: Number(e.target.value) })}
+                      className="w-full"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2 pt-1">
+                  <div>
+                    <label className="block text-[11px] text-zinc-400 mb-1">Shot Size</label>
+                    <input
+                      type="text"
+                      value={clip.shotSize}
+                      onChange={(e) => onUpdateClip(clip.id, { shotSize: e.target.value })}
+                      className="w-full bg-[#161922] border border-white/10 rounded px-2 py-1 text-xs text-zinc-100 font-mono-tc"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-zinc-400 mb-1">Lens</label>
+                    <input
+                      type="text"
+                      value={clip.lens}
+                      onChange={(e) => onUpdateClip(clip.id, { lens: e.target.value })}
+                      className="w-full bg-[#161922] border border-white/10 rounded px-2 py-1 text-xs text-zinc-100 font-mono-tc"
+                    />
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
+        )}
+
+        {tab === 'fx' && (
+          <div className="space-y-4">
+            {/* Beauty Retouch Tool */}
+            {showSection('retouch') && (
+              <div className="space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-medium text-zinc-200 flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+                  <span>{language === 'km' ? 'កែសម្ផស្ស (Retouch)' : 'Beauty Retouch'}</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateClip(clip.id, {
+                      retouch: { smooth: 0, brighten: 0, clarity: 0, warmth: 0 },
+                    })
+                  }
+                  className="text-[10px] text-zinc-400 hover:text-amber-300"
+                >
+                  {language === 'km' ? 'ដើម' : 'Reset'}
+                </button>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <div className="flex justify-between text-[10px] text-zinc-400">
+                    <span>{language === 'km' ? 'រលោងម៉ដ្ឋ' : 'Smooth'}</span>
+                    <span className="font-mono-tc tabular-nums">{clip.retouch?.smooth ?? 0}</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    value={clip.retouch?.smooth ?? 0}
+                    onChange={(e) =>
+                      onUpdateClip(clip.id, {
+                        retouch: {
+                          smooth: Number(e.target.value),
+                          brighten: clip.retouch?.brighten ?? 0,
+                          clarity: clip.retouch?.clarity ?? 0,
+                          warmth: clip.retouch?.warmth ?? 0,
+                        },
+                      })
+                    }
+                    className="w-full"
+                  />
+                </div>
+                <div>
+                  <div className="flex justify-between text-[10px] text-zinc-400">
+                    <span>{language === 'km' ? 'ភ្លឺស្អាត' : 'Brighten'}</span>
+                    <span className="font-mono-tc tabular-nums">{clip.retouch?.brighten ?? 0}</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    value={clip.retouch?.brighten ?? 0}
+                    onChange={(e) =>
+                      onUpdateClip(clip.id, {
+                        retouch: {
+                          smooth: clip.retouch?.smooth ?? 0,
+                          brighten: Number(e.target.value),
+                          clarity: clip.retouch?.clarity ?? 0,
+                          warmth: clip.retouch?.warmth ?? 0,
+                        },
+                      })
+                    }
+                    className="w-full"
+                  />
+                </div>
+                <div>
+                  <div className="flex justify-between text-[10px] text-zinc-400">
+                    <span>{language === 'km' ? 'ច្បាស់មុត' : 'Clarity'}</span>
+                    <span className="font-mono-tc tabular-nums">{clip.retouch?.clarity ?? 0}</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    value={clip.retouch?.clarity ?? 0}
+                    onChange={(e) =>
+                      onUpdateClip(clip.id, {
+                        retouch: {
+                          smooth: clip.retouch?.smooth ?? 0,
+                          brighten: clip.retouch?.brighten ?? 0,
+                          clarity: Number(e.target.value),
+                          warmth: clip.retouch?.warmth ?? 0,
+                        },
+                      })
+                    }
+                    className="w-full"
+                  />
+                </div>
+                <div>
+                  <div className="flex justify-between text-[10px] text-zinc-400">
+                    <span>{language === 'km' ? 'សម្បុរកក់ក្ដៅ' : 'Skin Tone'}</span>
+                    <span className="font-mono-tc tabular-nums">{clip.retouch?.warmth ?? 0}</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={-25}
+                    max={25}
+                    value={clip.retouch?.warmth ?? 0}
+                    onChange={(e) =>
+                      onUpdateClip(clip.id, {
+                        retouch: {
+                          smooth: clip.retouch?.smooth ?? 0,
+                          brighten: clip.retouch?.brighten ?? 0,
+                          clarity: clip.retouch?.clarity ?? 0,
+                          warmth: Number(e.target.value),
+                        },
+                      })
+                    }
+                    className="w-full"
+                  />
+                </div>
+              </div>
+              </div>
+            )}
+
+            {/* Cutout / Chroma Key Background Removal */}
+            {showSection('cutout') && (
+              <div className="pt-3 border-t border-white/6 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-medium text-zinc-200 flex items-center gap-1.5">
+                  <Eraser className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>{language === 'km' ? 'កាត់ផ្ទៃក្រោយ (Cutout)' : 'Cutout / Chroma Key'}</span>
+                </span>
+              </div>
+              <div className="grid grid-cols-3 gap-1">
+                {(
+                  [
+                    { id: 'none', label: language === 'km' ? 'បិទ' : 'Off' },
+                    { id: 'green_screen', label: 'Green' },
+                    { id: 'blue_screen', label: 'Blue' },
+                    { id: 'dark_key', label: language === 'km' ? 'ផ្ទៃខ្មៅ' : 'Dark BG' },
+                    { id: 'light_key', label: language === 'km' ? 'ផ្ទៃស' : 'Light BG' },
+                  ] as Array<{ id: CutoutMode; label: string }>
+                ).map((cm) => (
+                  <button
+                    key={cm.id}
+                    type="button"
+                    onClick={() =>
+                      onUpdateClip(clip.id, {
+                        cutout: {
+                          mode: cm.id,
+                          tolerance: clip.cutout?.tolerance ?? 48,
+                        },
+                      })
+                    }
+                    className={`py-1 px-1.5 rounded border text-[10px] transition-colors ${
+                      (clip.cutout?.mode ?? 'none') === cm.id
+                        ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                        : 'bg-[#101217] border-white/8 text-zinc-300 hover:border-white/25'
+                    }`}
+                  >
+                    {cm.label}
+                  </button>
+                ))}
+              </div>
+              {(clip.cutout?.mode ?? 'none') !== 'none' && (
+                <div>
+                  <div className="flex justify-between text-[10px] text-zinc-400">
+                    <span>{language === 'km' ? 'កម្រិតកាត់ផ្ទៃ' : 'Key Tolerance'}</span>
+                    <span className="font-mono-tc tabular-nums">{clip.cutout?.tolerance ?? 48}</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={15}
+                    max={115}
+                    value={clip.cutout?.tolerance ?? 48}
+                    onChange={(e) =>
+                      onUpdateClip(clip.id, {
+                        cutout: {
+                          mode: clip.cutout?.mode ?? 'green_screen',
+                          tolerance: Number(e.target.value),
+                        },
+                      })
+                    }
                     className="w-full"
                   />
                 </div>
               )}
-            </div>
+              </div>
+            )}
 
-            <div className="grid grid-cols-2 gap-2.5">
-              <div>
-                <div className="flex justify-between text-[11px] text-zinc-400 mb-0.5">
-                  <span>{language === 'km' ? 'បើកពន្លឺដើមឈុត' : 'Fade In'}</span>
-                  <span className="font-mono-tc">{(clip.fadeInSec ?? 0).toFixed(1)}s</span>
-                </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={2}
-                  step={0.2}
-                  value={clip.fadeInSec ?? 0}
-                  onChange={(e) => onUpdateClip(clip.id, { fadeInSec: Number(e.target.value) })}
-                  className="w-full"
-                />
+            {/* Geometric Shape Mask */}
+            {showSection('mask') && (
+              <div className="pt-3 border-t border-white/6 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-medium text-zinc-200 flex items-center gap-1.5">
+                  <Scissors className="w-3.5 h-3.5 text-sky-400" />
+                  <span>{language === 'km' ? 'ម៉ាសស៊ុម (Mask)' : 'Shape Mask'}</span>
+                </span>
+                {(clip.mask?.shape ?? 'none') !== 'none' && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateClip(clip.id, {
+                        mask: {
+                          ...clip.mask!,
+                          invert: !clip.mask?.invert,
+                        },
+                      })
+                    }
+                    className={`px-1.5 py-0.5 rounded border text-[10px] ${
+                      clip.mask?.invert
+                        ? 'bg-sky-400/20 border-sky-400 text-sky-200'
+                        : 'bg-[#101217] border-white/10 text-zinc-400'
+                    }`}
+                  >
+                    {language === 'km' ? 'ត្រឡប់ម៉ាស' : 'Invert'}
+                  </button>
+                )}
               </div>
-              <div>
-                <div className="flex justify-between text-[11px] text-zinc-400 mb-0.5">
-                  <span>{language === 'km' ? 'បន្ថយងងឹតចុងឈុត' : 'Fade Out'}</span>
-                  <span className="font-mono-tc">{(clip.fadeOutSec ?? 0).toFixed(1)}s</span>
-                </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={2}
-                  step={0.2}
-                  value={clip.fadeOutSec ?? 0}
-                  onChange={(e) => onUpdateClip(clip.id, { fadeOutSec: Number(e.target.value) })}
-                  className="w-full"
-                />
+              <div className="grid grid-cols-4 gap-1">
+                {(
+                  [
+                    { id: 'none', label: language === 'km' ? 'គ្មាន' : 'None' },
+                    { id: 'circle', label: 'Circle' },
+                    { id: 'rounded', label: 'Round' },
+                    { id: 'split_lr', label: 'Split' },
+                    { id: 'film_strip', label: 'Strip' },
+                    { id: 'heart', label: 'Heart' },
+                    { id: 'star', label: 'Star' },
+                  ] as Array<{ id: MaskShape; label: string }>
+                ).map((mk) => (
+                  <button
+                    key={mk.id}
+                    type="button"
+                    onClick={() =>
+                      onUpdateClip(clip.id, {
+                        mask: {
+                          shape: mk.id,
+                          scale: clip.mask?.scale ?? 82,
+                          xPct: clip.mask?.xPct ?? 0,
+                          yPct: clip.mask?.yPct ?? 0,
+                          invert: clip.mask?.invert ?? false,
+                        },
+                      })
+                    }
+                    className={`py-1 px-1 rounded border text-[10px] transition-colors ${
+                      (clip.mask?.shape ?? 'none') === mk.id
+                        ? 'bg-sky-500/20 border-sky-400 text-sky-200'
+                        : 'bg-[#101217] border-white/8 text-zinc-300 hover:border-white/25'
+                    }`}
+                  >
+                    {mk.label}
+                  </button>
+                ))}
               </div>
-            </div>
+              {(clip.mask?.shape ?? 'none') !== 'none' && (
+                <div className="grid grid-cols-3 gap-1.5">
+                  <div>
+                    <div className="text-[9px] text-zinc-400">Size {clip.mask?.scale ?? 82}%</div>
+                    <input
+                      type="range"
+                      min={25}
+                      max={145}
+                      value={clip.mask?.scale ?? 82}
+                      onChange={(e) =>
+                        onUpdateClip(clip.id, {
+                          mask: { ...clip.mask!, scale: Number(e.target.value) },
+                        })
+                      }
+                      className="w-full"
+                    />
+                  </div>
+                  <div>
+                    <div className="text-[9px] text-zinc-400">X {clip.mask?.xPct ?? 0}%</div>
+                    <input
+                      type="range"
+                      min={-40}
+                      max={40}
+                      value={clip.mask?.xPct ?? 0}
+                      onChange={(e) =>
+                        onUpdateClip(clip.id, {
+                          mask: { ...clip.mask!, xPct: Number(e.target.value) },
+                        })
+                      }
+                      className="w-full"
+                    />
+                  </div>
+                  <div>
+                    <div className="text-[9px] text-zinc-400">Y {clip.mask?.yPct ?? 0}%</div>
+                    <input
+                      type="range"
+                      min={-40}
+                      max={40}
+                      value={clip.mask?.yPct ?? 0}
+                      onChange={(e) =>
+                        onUpdateClip(clip.id, {
+                          mask: { ...clip.mask!, yPct: Number(e.target.value) },
+                        })
+                      }
+                      className="w-full"
+                    />
+                  </div>
+                </div>
+              )}
+              </div>
+            )}
 
-            <div className="grid grid-cols-2 gap-2 pt-1">
-              <div>
-                <label className="block text-[11px] text-zinc-400 mb-1">Shot Size</label>
-                <input
-                  type="text"
-                  value={clip.shotSize}
-                  onChange={(e) => onUpdateClip(clip.id, { shotSize: e.target.value })}
-                  className="w-full bg-[#161922] border border-white/10 rounded px-2 py-1 text-xs text-zinc-100 font-mono-tc"
-                />
+            {/* PIP / Blend Overlay Layer */}
+            {showSection('overlay') && (
+              <div className="pt-3 border-t border-white/6 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-medium text-zinc-200 flex items-center gap-1.5">
+                  <Layers className="w-3.5 h-3.5 text-purple-400" />
+                  <span>{language === 'km' ? 'រូបភាពត្រួតលើ (Overlay)' : 'PIP / Blend Overlay'}</span>
+                </span>
+                {clip.overlay && (
+                  <button
+                    type="button"
+                    onClick={() => onUpdateClip(clip.id, { overlay: undefined })}
+                    className="text-[10px] text-red-400 hover:text-red-300"
+                  >
+                    {language === 'km' ? 'ដកចេញ' : 'Remove'}
+                  </button>
+                )}
               </div>
-              <div>
-                <label className="block text-[11px] text-zinc-400 mb-1">Lens</label>
-                <input
-                  type="text"
-                  value={clip.lens}
-                  onChange={(e) => onUpdateClip(clip.id, { lens: e.target.value })}
-                  className="w-full bg-[#161922] border border-white/10 rounded px-2 py-1 text-xs text-zinc-100 font-mono-tc"
-                />
+              <input
+                ref={overlayInputRef}
+                type="file"
+                accept="image/*"
+                onChange={handleUploadOverlayImage}
+                className="hidden"
+              />
+              <button
+                type="button"
+                onClick={() => overlayInputRef.current?.click()}
+                className="w-full py-1.5 px-2.5 rounded border border-dashed border-white/20 hover:border-amber-400/60 bg-[#101217] text-[11px] text-zinc-200 flex items-center justify-center gap-1.5"
+              >
+                <Upload className="w-3.5 h-3.5 text-amber-400" />
+                <span>
+                  {clip.overlay?.name
+                    ? `${language === 'km' ? 'ប្ដូរ Overlay:' : 'Replace:'} ${clip.overlay.name.slice(0, 18)}`
+                    : language === 'km'
+                    ? 'បញ្ចូលរូបភាព Overlay / Light Leak'
+                    : 'Upload Overlay / PIP Image'}
+                </span>
+              </button>
+              {clip.overlay && (
+                <div className="space-y-2 pt-1">
+                  <div className="grid grid-cols-4 gap-1">
+                    {(
+                      [
+                        { id: 'source-over', label: 'Normal' },
+                        { id: 'screen', label: 'Screen' },
+                        { id: 'overlay', label: 'Overlay' },
+                        { id: 'multiply', label: 'Mult' },
+                      ] as Array<{ id: OverlayBlendMode; label: string }>
+                    ).map((bm) => (
+                      <button
+                        key={bm.id}
+                        type="button"
+                        onClick={() =>
+                          onUpdateClip(clip.id, {
+                            overlay: { ...clip.overlay!, blendMode: bm.id },
+                          })
+                        }
+                        className={`py-1 rounded border text-[9px] ${
+                          clip.overlay?.blendMode === bm.id
+                            ? 'bg-purple-500/20 border-purple-400 text-purple-200'
+                            : 'bg-[#101217] border-white/8 text-zinc-400'
+                        }`}
+                      >
+                        {bm.label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <div className="text-[10px] text-zinc-400">
+                        Opacity {Math.round(clip.overlay.opacity * 100)}%
+                      </div>
+                      <input
+                        type="range"
+                        min={0.05}
+                        max={1}
+                        step={0.05}
+                        value={clip.overlay.opacity}
+                        onChange={(e) =>
+                          onUpdateClip(clip.id, {
+                            overlay: { ...clip.overlay!, opacity: Number(e.target.value) },
+                          })
+                        }
+                        className="w-full"
+                      />
+                    </div>
+                    <div>
+                      <div className="text-[10px] text-zinc-400">Size {clip.overlay.scalePct}%</div>
+                      <input
+                        type="range"
+                        min={10}
+                        max={100}
+                        value={clip.overlay.scalePct}
+                        onChange={(e) =>
+                          onUpdateClip(clip.id, {
+                            overlay: { ...clip.overlay!, scalePct: Number(e.target.value) },
+                          })
+                        }
+                        className="w-full"
+                      />
+                    </div>
+                    <div>
+                      <div className="text-[10px] text-zinc-400">X {clip.overlay.xPct}%</div>
+                      <input
+                        type="range"
+                        min={5}
+                        max={95}
+                        value={clip.overlay.xPct}
+                        onChange={(e) =>
+                          onUpdateClip(clip.id, {
+                            overlay: { ...clip.overlay!, xPct: Number(e.target.value) },
+                          })
+                        }
+                        className="w-full"
+                      />
+                    </div>
+                    <div>
+                      <div className="text-[10px] text-zinc-400">Y {clip.overlay.yPct}%</div>
+                      <input
+                        type="range"
+                        min={5}
+                        max={95}
+                        value={clip.overlay.yPct}
+                        onChange={(e) =>
+                          onUpdateClip(clip.id, {
+                            overlay: { ...clip.overlay!, yPct: Number(e.target.value) },
+                          })
+                        }
+                        className="w-full"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
               </div>
-            </div>
+            )}
+
+            {/* Scalable SVG Stickers */}
+            {showSection('sticker') && (
+              <div className="pt-3 border-t border-white/6 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-medium text-zinc-200 flex items-center gap-1.5">
+                  <Sticker className="w-3.5 h-3.5 text-amber-400" />
+                  <span>{language === 'km' ? 'ស្ទីគ័រ SVG (Sticker)' : 'Vector SVG Stickers'}</span>
+                </span>
+                {(clip.stickers?.length ?? 0) > 0 && (
+                  <span className="text-[10px] font-mono-tc text-amber-300">
+                    {clip.stickers?.length}
+                  </span>
+                )}
+              </div>
+              <div className="grid grid-cols-5 gap-1.5">
+                {SVG_STICKER_PRESETS.map((def) => (
+                  <button
+                    key={def.id}
+                    type="button"
+                    onClick={() => {
+                      const created = {
+                        id: `stk-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+                        stickerId: def.id,
+                        xPct: 50,
+                        yPct: 26,
+                        scalePct: 20,
+                        rotationDeg: 0,
+                        opacity: 1,
+                        pulse: true,
+                      };
+                      onUpdateClip(clip.id, {
+                        stickers: [...(clip.stickers ?? []), created],
+                      });
+                      setSelectedStickerId(created.id);
+                    }}
+                    title={language === 'km' ? `បន្ថែម៖ ${def.nameKm}` : `Add ${def.nameEn}`}
+                    className="aspect-square p-1.5 rounded bg-[#0E1015] hover:bg-[#1C212E] border border-white/10 hover:border-amber-400/50 flex items-center justify-center transition-colors"
+                  >
+                    <img
+                      src={getStickerDataUri(def.svg)}
+                      alt={def.nameEn}
+                      className="w-full h-full object-contain"
+                    />
+                  </button>
+                ))}
+              </div>
+
+              {(clip.stickers ?? []).length > 0 && (
+                <div className="space-y-2 pt-1 border-t border-white/8">
+                  <div className="flex flex-wrap gap-1">
+                    {(clip.stickers ?? []).map((st, idx) => {
+                      const def = SVG_STICKER_PRESETS.find((d) => d.id === st.stickerId);
+                      const isSel = selectedStickerId === st.id || (!selectedStickerId && idx === 0);
+                      return (
+                        <button
+                          key={st.id}
+                          type="button"
+                          onClick={() => setSelectedStickerId(st.id)}
+                          className={`px-1.5 py-0.5 rounded border text-[10px] flex items-center gap-1 ${
+                            isSel
+                              ? 'bg-amber-400/20 border-amber-400 text-amber-200'
+                              : 'bg-[#101217] border-white/10 text-zinc-400'
+                          }`}
+                        >
+                          <span>#{idx + 1}</span>
+                          <span className="truncate max-w-[65px]">
+                            {def ? (language === 'km' ? def.nameKm : def.nameEn) : st.stickerId}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {(() => {
+                    const activeStk =
+                      (clip.stickers ?? []).find((s) => s.id === selectedStickerId) ??
+                      (clip.stickers ?? [])[0];
+                    if (!activeStk) return null;
+                    const patchStk = (patch: Partial<typeof activeStk>) =>
+                      onUpdateClip(clip.id, {
+                        stickers: (clip.stickers ?? []).map((s) =>
+                          s.id === activeStk.id ? { ...s, ...patch } : s
+                        ),
+                      });
+                    return (
+                      <div className="grid grid-cols-2 gap-1.5 pt-1">
+                        <div>
+                          <div className="text-[9px] text-zinc-400">X {activeStk.xPct}%</div>
+                          <input
+                            type="range"
+                            min={5}
+                            max={95}
+                            value={activeStk.xPct}
+                            onChange={(e) => patchStk({ xPct: Number(e.target.value) })}
+                            className="w-full"
+                          />
+                        </div>
+                        <div>
+                          <div className="text-[9px] text-zinc-400">Y {activeStk.yPct}%</div>
+                          <input
+                            type="range"
+                            min={5}
+                            max={95}
+                            value={activeStk.yPct}
+                            onChange={(e) => patchStk({ yPct: Number(e.target.value) })}
+                            className="w-full"
+                          />
+                        </div>
+                        <div>
+                          <div className="text-[9px] text-zinc-400">Size {activeStk.scalePct}%</div>
+                          <input
+                            type="range"
+                            min={6}
+                            max={55}
+                            value={activeStk.scalePct}
+                            onChange={(e) => patchStk({ scalePct: Number(e.target.value) })}
+                            className="w-full"
+                          />
+                        </div>
+                        <div>
+                          <div className="text-[9px] text-zinc-400">Rotate {activeStk.rotationDeg}°</div>
+                          <input
+                            type="range"
+                            min={-180}
+                            max={180}
+                            value={activeStk.rotationDeg}
+                            onChange={(e) => patchStk({ rotationDeg: Number(e.target.value) })}
+                            className="w-full"
+                          />
+                        </div>
+                        <div className="col-span-2 flex items-center justify-between gap-2 pt-1">
+                          <label className="flex items-center gap-1.5 text-[10px] text-zinc-300 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={activeStk.pulse !== false}
+                              onChange={(e) => patchStk({ pulse: e.target.checked })}
+                              className="accent-amber-400"
+                            />
+                            <span>{language === 'km' ? 'ចលនាលោតតិចៗ' : 'Pulse Animation'}</span>
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onUpdateClip(clip.id, {
+                                stickers: (clip.stickers ?? []).filter((s) => s.id !== activeStk.id),
+                              })
+                            }
+                            className="px-2 py-0.5 rounded bg-red-950/50 border border-red-500/30 text-[10px] text-red-300 flex items-center gap-1"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            <span>{language === 'km' ? 'លុបស្ទីគ័រ' : 'Delete'}</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })()}
+                </div>
+              )}
+              </div>
+            )}
+
+            {/* Quick Sound FX Drop at Playhead */}
+            {showSection('sfx') && (
+              <div className="pt-3 border-t border-white/6 space-y-2.5">
+                <div className="text-xs font-medium text-zinc-200 flex items-center gap-1.5">
+                  <Music className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>{language === 'km' ? 'ដាក់សំឡេង SFX ត្រង់ Playhead' : 'Quick Drop Sound FX (A2)'}</span>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {SOUND_FX_LIBRARY.map((sfx) => (
+                    <button
+                      key={sfx.id}
+                      type="button"
+                      disabled={busySfxId === sfx.id}
+                      onClick={async () => {
+                        setBusySfxId(sfx.id);
+                        try {
+                          const { wavBlob, durationSec } = await generateSfxWavBlob(sfx.id);
+                          const storedUrl = await saveBlobToMediaStore(wavBlob, `sfx-${sfx.id}-${Date.now()}`);
+                          onAddAudioClip({
+                            id: `sfx-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+                            track: 'A2',
+                            title: `SFX · ${language === 'km' ? sfx.nameKm : sfx.nameEn}`,
+                            sourceType: 'upload',
+                            audioUrl: storedUrl,
+                            startTimeSec: Number(currentTime.toFixed(1)),
+                            durationSec,
+                            volume: 0.9,
+                          });
+                        } finally {
+                          setBusySfxId(null);
+                        }
+                      }}
+                      className="py-1.5 px-2 rounded bg-[#161922] hover:bg-emerald-500/15 border border-white/10 hover:border-emerald-400/40 text-[10px] text-zinc-200 flex items-center justify-between gap-1 truncate"
+                    >
+                      <span className="truncate">{language === 'km' ? sfx.nameKm : sfx.nameEn}</span>
+                      <Plus className="w-3 h-3 text-emerald-400 shrink-0" />
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         )}
 
@@ -1232,43 +2356,46 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             <VideoScope grade={clip.grade} selectedClipId={clip.id} />
 
             <div>
-              <label className="block text-xs text-zinc-300 mb-1.5">{t.lutPreset}</label>
-              <div className="grid grid-cols-2 gap-1.5">
-                {(Object.keys(LUT_PRESETS) as LutPresetId[]).map((lutKey) => {
-                  const preset = LUT_PRESETS[lutKey];
-                  const active = clip.grade.lut === lutKey;
-                  return (
-                    <button
-                      key={lutKey}
-                      type="button"
-                      onClick={() => updateGrade({ lut: lutKey, ...preset.grade, blur: 0, halation: 0 })}
-                      className={`px-2 py-1.5 rounded border text-left text-[11px] transition-colors truncate ${
-                        active
-                          ? 'bg-amber-400/15 border-amber-400/50 text-amber-200 font-medium'
-                          : 'bg-[#161922] border-white/8 text-zinc-300 hover:border-white/25'
-                      }`}
-                    >
-                      {language === 'km' ? preset.nameKm : preset.name}
-                    </button>
-                  );
-                })}
+              <div className="flex items-center justify-between mb-1.5">
+                <label className="block text-xs text-zinc-300">{t.lutPreset}</label>
+                <span className="text-[10px] font-mono-tc text-amber-300 truncate max-w-[130px]">
+                  {language === 'km'
+                    ? LUT_PRESETS[clip.grade.lut]?.nameKm
+                    : LUT_PRESETS[clip.grade.lut]?.name}
+                </span>
               </div>
+              <FilterPresetGrid
+                activeLut={clip.grade.lut}
+                intensity={clip.grade.filterIntensity ?? 100}
+                activeGrade={clip.grade}
+                previewUrl={clip.mediaUrl}
+                previewType={clip.mediaType}
+                allowSaveCustom
+                language={language}
+                onSelectFilter={(nextGrade) => updateGrade(nextGrade)}
+              />
             </div>
 
             {(
               [
-                { key: 'exposure', label: t.exposure, min: -40, max: 40 },
-                { key: 'contrast', label: t.contrast, min: 70, max: 150 },
-                { key: 'saturation', label: t.saturation, min: 0, max: 160 },
-                { key: 'temperature', label: t.temperature, min: -30, max: 30 },
-                { key: 'vignette', label: t.vignette, min: 0, max: 100 },
-                { key: 'grain', label: t.grain, min: 0, max: 60 },
+                { key: 'exposure', label: t.exposure, min: -40, max: 40, neutral: 0 },
+                { key: 'contrast', label: t.contrast, min: 70, max: 150, neutral: 100 },
+                { key: 'saturation', label: t.saturation, min: 0, max: 160, neutral: 100 },
+                { key: 'vignette', label: t.vignette, min: 0, max: 100, neutral: 0 },
+                { key: 'grain', label: t.grain, min: 0, max: 60, neutral: 0 },
               ] as const
             ).map((ctrl) => (
               <div key={ctrl.key}>
                 <div className="flex justify-between text-[11px] text-zinc-400 mb-0.5">
                   <span>{ctrl.label}</span>
-                  <span className="font-mono-tc text-zinc-300">{clip.grade[ctrl.key]}</span>
+                  <button
+                    type="button"
+                    onClick={() => updateGrade({ [ctrl.key]: ctrl.neutral })}
+                    title={language === 'km' ? 'ចុចដើម្បីកំណត់ឡើងវិញ' : 'Click to reset'}
+                    className="font-mono-tc tabular-nums text-zinc-300 hover:text-amber-300"
+                  >
+                    {clip.grade[ctrl.key]}
+                  </button>
                 </div>
                 <input
                   type="range"
@@ -1280,6 +2407,80 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 />
               </div>
             ))}
+
+            {/* White Balance & Shadow Tone Controls */}
+            <div className="pt-2 border-t border-white/8 space-y-2.5">
+              <div className="text-[10px] font-medium uppercase tracking-wider text-zinc-400">
+                {language === 'km' ? 'តុល្យភាពពណ៌ & ស្រមោល' : 'White Balance & Shadows'}
+              </div>
+              {(
+                [
+                  {
+                    key: 'temperature' as const,
+                    label: t.temperature,
+                    min: -30,
+                    max: 30,
+                    value: clip.grade.temperature ?? 0,
+                    hintL: language === 'km' ? 'ត្រជាក់' : 'Cool',
+                    hintR: language === 'km' ? 'ក្តៅ' : 'Warm',
+                    gradient: 'linear-gradient(90deg, #3b82f6 0%, #52525b 50%, #f59e0b 100%)',
+                  },
+                  {
+                    key: 'tint' as const,
+                    label: language === 'km' ? 'លំអៀងពណ៌ (Tint)' : 'Tint',
+                    min: -30,
+                    max: 30,
+                    value: clip.grade.tint ?? 0,
+                    hintL: language === 'km' ? 'បៃតង' : 'Green',
+                    hintR: language === 'km' ? 'ផ្កាឈូក' : 'Magenta',
+                    gradient: 'linear-gradient(90deg, #22c55e 0%, #52525b 50%, #ec4899 100%)',
+                  },
+                  {
+                    key: 'shadows' as const,
+                    label: language === 'km' ? 'ស្រមោល (Shadows)' : 'Shadows',
+                    min: -40,
+                    max: 40,
+                    value: clip.grade.shadows ?? 0,
+                    hintL: language === 'km' ? 'ងងឹតជ្រៅ' : 'Deep',
+                    hintR: language === 'km' ? 'លើកពន្លឺ' : 'Lifted',
+                    gradient: 'linear-gradient(90deg, #09090b 0%, #52525b 50%, #a1a1aa 100%)',
+                  },
+                ]
+              ).map((ctrl) => (
+                <div key={ctrl.key} className="space-y-1">
+                  <div className="flex justify-between text-[11px] text-zinc-300">
+                    <span>{ctrl.label}</span>
+                    <button
+                      type="button"
+                      onClick={() => updateGrade({ [ctrl.key]: 0 })}
+                      title={language === 'km' ? 'ចុចដើម្បីកំណត់ 0' : 'Click to reset to 0'}
+                      className="font-mono-tc tabular-nums text-amber-300 hover:text-amber-200"
+                    >
+                      {ctrl.value > 0 ? `+${ctrl.value}` : ctrl.value}
+                    </button>
+                  </div>
+                  <div className="relative h-2.5 flex items-center">
+                    <div
+                      className="w-full h-1.5 rounded-full opacity-80 pointer-events-none"
+                      style={{ background: ctrl.gradient }}
+                    />
+                    <input
+                      type="range"
+                      min={ctrl.min}
+                      max={ctrl.max}
+                      step={1}
+                      value={ctrl.value}
+                      onChange={(e) => updateGrade({ [ctrl.key]: Number(e.target.value) })}
+                      className="absolute inset-0 w-full h-full opacity-95 cursor-pointer accent-amber-400 bg-transparent"
+                    />
+                  </div>
+                  <div className="flex justify-between text-[9px] text-zinc-500">
+                    <span>{ctrl.hintL}</span>
+                    <span>{ctrl.hintR}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
 
             <div>
               <div className="flex justify-between text-[11px] text-zinc-400 mb-0.5">
@@ -1315,14 +2516,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             <div className="grid grid-cols-3 gap-1.5 pt-1">
               <button
                 type="button"
-                onClick={() =>
-                  updateGrade({
-                    lut: 'rec709',
-                    ...LUT_PRESETS.rec709.grade,
-                    halation: 0,
-                    blur: 0,
-                  })
-                }
+                onClick={() => updateGrade(blendLutGrade('rec709', 100))}
                 className="py-1.5 px-2 bg-[#161922] hover:bg-zinc-800 border border-white/10 rounded text-[11px] text-zinc-300 transition-colors"
               >
                 {language === 'km' ? 'ពណ៌ដើម' : 'Reset'}
@@ -1340,161 +2534,168 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
 
         {tab === 'text' && (
           <div className="space-y-3.5">
-            <div>
-              <label className="block text-xs text-zinc-300 mb-1">{t.titleOverlay}</label>
-              <input
-                type="text"
-                value={clip.titleOverlay}
-                onChange={(e) => onUpdateClip(clip.id, { titleOverlay: e.target.value })}
-                placeholder="e.g. ACT I · THE BEGINNING"
-                className="w-full bg-[#161922] border border-white/10 rounded px-2.5 py-1.5 text-xs text-zinc-100"
-              />
-            </div>
-
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <label className="block text-xs text-zinc-300 mb-1">
-                  {language === 'km' ? 'ទីតាំងចំណងជើង' : 'Placement'}
-                </label>
-                <select
-                  value={clip.titlePosition}
-                  onChange={(e) =>
-                    onUpdateClip(clip.id, {
-                      titlePosition: e.target.value as 'center' | 'lower_third' | 'none',
-                    })
-                  }
-                  className="w-full bg-[#161922] border border-white/10 rounded px-2 py-1.5 text-xs text-zinc-100"
-                >
-                  <option value="none">Hidden</option>
-                  <option value="center">Center Title Card</option>
-                  <option value="lower_third">Lower Third Slate</option>
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs text-zinc-300 mb-1">
-                  {language === 'km' ? 'ពុម្ពអក្សរ' : 'Typography'}
-                </label>
-                <select
-                  value={clip.titleStyle ?? 'display'}
-                  onChange={(e) =>
-                    onUpdateClip(clip.id, {
-                      titleStyle: e.target.value as 'display' | 'mono' | 'editorial',
-                    })
-                  }
-                  className="w-full bg-[#161922] border border-white/10 rounded px-2 py-1.5 text-xs text-zinc-100"
-                >
-                  <option value="display">Modern Sans</option>
-                  <option value="editorial">Cinema Serif</option>
-                  <option value="mono">Technical Mono</option>
-                </select>
-              </div>
-            </div>
-
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] text-zinc-400">
-                {language === 'km' ? 'ពណ៌អក្សរលើអេក្រង់' : 'Title Color'}
-              </span>
-              <div className="flex items-center gap-1.5">
-                {TITLE_SWATCHES.map((hex) => (
-                  <button
-                    key={hex}
-                    type="button"
-                    onClick={() => onUpdateClip(clip.id, { titleColor: hex })}
-                    style={{ backgroundColor: hex }}
-                    className={`w-4 h-4 rounded-full border ${
-                      (clip.titleColor || '#F8FAFC') === hex ? 'border-amber-400 scale-110' : 'border-white/25'
-                    }`}
-                    title={hex}
+            {!activeFocusTool && (
+              <>
+                <div>
+                  <label className="block text-xs text-zinc-300 mb-1">{t.titleOverlay}</label>
+                  <input
+                    type="text"
+                    value={clip.titleOverlay}
+                    onChange={(e) => onUpdateClip(clip.id, { titleOverlay: e.target.value })}
+                    placeholder="e.g. ACT I · THE BEGINNING"
+                    className="w-full bg-[#161922] border border-white/10 rounded px-2.5 py-1.5 text-xs text-zinc-100"
                   />
-                ))}
-              </div>
-            </div>
+                </div>
 
-            <div className="pt-2 border-t border-white/8 space-y-2">
-              <label className="block text-xs text-zinc-300">{t.dialogueLine}</label>
-              <textarea
-                rows={2}
-                value={clip.dialogue}
-                onChange={(e) => onUpdateClip(clip.id, { dialogue: e.target.value })}
-                className="w-full bg-[#161922] border border-white/10 rounded p-2 text-xs text-zinc-100 resize-none"
-              />
-              <div>
-                <label className="block text-[11px] text-zinc-400 mb-1">
-                  {language === 'km' ? 'ជ្រើសសំឡេងតារាខ្មែរ / Clone' : 'Khmer Star / Cloned Voice'}
-                </label>
-                <select
-                  value={shotVoiceId}
-                  onChange={(e) => setShotVoiceId(e.target.value)}
-                  className="w-full bg-[#161922] border border-white/10 rounded px-2 py-1.5 text-[11px] text-zinc-100"
-                >
-                  {clonedVoices.length > 0 && (
-                    <optgroup label={language === 'km' ? 'សំឡេង Clone របស់អ្នក' : 'Your Cloned Voices'}>
-                      {clonedVoices.map((cv) => (
-                        <option key={cv.id} value={cv.id}>
-                          ★ {language === 'km' ? cv.nameKm : cv.nameEn}
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-xs text-zinc-300 mb-1">
+                      {language === 'km' ? 'ទីតាំងចំណងជើង' : 'Placement'}
+                    </label>
+                    <select
+                      value={clip.titlePosition}
+                      onChange={(e) =>
+                        onUpdateClip(clip.id, {
+                          titlePosition: e.target.value as 'center' | 'lower_third' | 'none',
+                        })
+                      }
+                      className="w-full bg-[#161922] border border-white/10 rounded px-2 py-1.5 text-xs text-zinc-100"
+                    >
+                      <option value="none">Hidden</option>
+                      <option value="center">Center Title Card</option>
+                      <option value="lower_third">Lower Third Slate</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs text-zinc-300 mb-1">
+                      {language === 'km' ? 'ពុម្ពអក្សរ' : 'Typography'}
+                    </label>
+                    <select
+                      value={clip.titleStyle ?? 'display'}
+                      onChange={(e) =>
+                        onUpdateClip(clip.id, {
+                          titleStyle: e.target.value as 'display' | 'mono' | 'editorial',
+                        })
+                      }
+                      className="w-full bg-[#161922] border border-white/10 rounded px-2 py-1.5 text-xs text-zinc-100"
+                    >
+                      <option value="display">Modern Sans</option>
+                      <option value="editorial">Cinema Serif</option>
+                      <option value="mono">Technical Mono</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] text-zinc-400">
+                    {language === 'km' ? 'ពណ៌អក្សរលើអេក្រង់' : 'Title Color'}
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    {TITLE_SWATCHES.map((hex) => (
+                      <button
+                        key={hex}
+                        type="button"
+                        onClick={() => onUpdateClip(clip.id, { titleColor: hex })}
+                        style={{ backgroundColor: hex }}
+                        className={`w-4 h-4 rounded-full border ${
+                          (clip.titleColor || '#F8FAFC') === hex ? 'border-amber-400 scale-110' : 'border-white/25'
+                        }`}
+                        title={hex}
+                      />
+                    ))}
+                  </div>
+                </div>
+              </>
+            )}
+
+            {showSection('khmer_voice') && (
+              <div className={`${!activeFocusTool ? 'pt-3 border-t border-white/6' : ''} space-y-2`}>
+                <label className="block text-xs text-zinc-300">{t.dialogueLine}</label>
+                <textarea
+                  rows={2}
+                  value={clip.dialogue}
+                  onChange={(e) => onUpdateClip(clip.id, { dialogue: e.target.value })}
+                  className="w-full bg-[#161922] border border-white/10 rounded p-2 text-xs text-zinc-100 resize-none"
+                />
+                <div>
+                  <label className="block text-[11px] text-zinc-400 mb-1">
+                    {language === 'km' ? 'ជ្រើសសំឡេងតារាខ្មែរ / Clone' : 'Khmer Star / Cloned Voice'}
+                  </label>
+                  <select
+                    value={shotVoiceId}
+                    onChange={(e) => setShotVoiceId(e.target.value)}
+                    className="w-full bg-[#161922] border border-white/10 rounded px-2 py-1.5 text-[11px] text-zinc-100"
+                  >
+                    {clonedVoices.length > 0 && (
+                      <optgroup label={language === 'km' ? 'សំឡេង Clone របស់អ្នក' : 'Your Cloned Voices'}>
+                        {clonedVoices.map((cv) => (
+                          <option key={cv.id} value={cv.id}>
+                            ★ {language === 'km' ? cv.nameKm : cv.nameEn}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                    <optgroup label={language === 'km' ? 'តារាខ្មែរពេញនិយម' : 'Cambodian Star Presets'}>
+                      {KHMER_STAR_VOICES.map((v) => (
+                        <option key={v.id} value={v.id}>
+                          {language === 'km' ? v.nameKm : v.nameEn}
                         </option>
                       ))}
                     </optgroup>
-                  )}
-                  <optgroup label={language === 'km' ? 'តារាខ្មែរពេញនិយម' : 'Cambodian Star Presets'}>
-                    {KHMER_STAR_VOICES.map((v) => (
-                      <option key={v.id} value={v.id}>
-                        {language === 'km' ? v.nameKm : v.nameEn}
-                      </option>
-                    ))}
-                  </optgroup>
-                </select>
+                  </select>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleShotVo}
+                  disabled={generatingVo || !clip.dialogue.trim()}
+                  className="w-full py-2 px-3 bg-amber-400 hover:bg-amber-300 disabled:opacity-50 text-zinc-950 rounded text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
+                >
+                  {generatingVo ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Mic className="w-3.5 h-3.5" />}
+                  <span>{t.generateVoForShot}</span>
+                </button>
+                {voMsg && <div className="text-[11px] text-amber-300">{voMsg}</div>}
               </div>
-              <button
-                type="button"
-                onClick={handleShotVo}
-                disabled={generatingVo || !clip.dialogue.trim()}
-                className="w-full py-2 px-3 bg-amber-400 hover:bg-amber-300 disabled:opacity-50 text-zinc-950 rounded text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
-              >
-                {generatingVo ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Mic className="w-3.5 h-3.5" />}
-                <span>{t.generateVoForShot}</span>
-              </button>
-              {voMsg && <div className="text-[11px] text-amber-300">{voMsg}</div>}
-            </div>
+            )}
 
             {/* Interactive S1 Subtitles Editor + 10 Caption Effects */}
-            <div className="pt-3 border-t border-white/8 space-y-2.5">
-              <div>
-                <div className="flex items-center justify-between mb-1.5">
-                  <label className="text-[11px] font-medium text-zinc-300">
-                    {language === 'km' ? 'រចនាបថ Caption Effects (១០ ម៉ូត)' : 'Caption Effects (10 Presets)'}
-                  </label>
-                  <span className="text-[10px] font-mono-tc text-amber-300">
-                    {CAPTION_EFFECT_PRESETS.find((p) => p.id === captionStyle)?.[language === 'km' ? 'nameKm' : 'nameEn']}
-                  </span>
-                </div>
-                <div className="grid grid-cols-2 gap-1.5">
-                  {CAPTION_EFFECT_PRESETS.map((st) => {
-                    const active = captionStyle === st.id;
-                    return (
-                      <button
-                        key={st.id}
-                        type="button"
-                        onClick={() => onChangeCaptionStyle(st.id)}
-                        className={`px-2 py-1.5 rounded border text-left transition-colors ${
-                          active
-                            ? 'bg-amber-400/18 border-amber-400 text-amber-200'
-                            : 'bg-[#161922] border-white/8 text-zinc-300 hover:border-white/20'
-                        }`}
-                      >
-                        <div className="text-[10px] font-semibold truncate">
-                          {language === 'km' ? st.nameKm : st.nameEn}
-                        </div>
-                        <div className="text-[9px] text-zinc-500 truncate">
-                          {language === 'km' ? st.tagKm : st.tagEn}
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
+            {showSection('caption') && (
+              <div className={`${!activeFocusTool ? 'pt-3 border-t border-white/6' : ''} space-y-2.5`}>
+                <div>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label className="text-[11px] font-medium text-zinc-300">
+                      {language === 'km' ? 'រចនាបថ Caption Effects (១០ ម៉ូត)' : 'Caption Effects (10 Presets)'}
+                    </label>
+                    <span className="text-[10px] font-mono-tc text-amber-300">
+                      {CAPTION_EFFECT_PRESETS.find((p) => p.id === captionStyle)?.[language === 'km' ? 'nameKm' : 'nameEn']}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {CAPTION_EFFECT_PRESETS.map((st) => {
+                      const active = captionStyle === st.id;
+                      return (
+                        <button
+                          key={st.id}
+                          type="button"
+                          onClick={() => onChangeCaptionStyle(st.id)}
+                          className={`px-2 py-1.5 rounded border text-left transition-colors ${
+                            active
+                              ? 'bg-amber-400/18 border-amber-400 text-amber-200'
+                              : 'bg-[#161922] border-white/8 text-zinc-300 hover:border-white/20'
+                          }`}
+                        >
+                          <div className="text-[10px] font-semibold truncate">
+                            {language === 'km' ? st.nameKm : st.nameEn}
+                          </div>
+                          <div className="text-[9px] text-zinc-500 truncate">
+                            {language === 'km' ? st.tagKm : st.tagEn}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
 
-                {/* Caption Size, Position & Accent Color Controls */}
-                <div className="mt-2.5 p-2 rounded bg-[#141720] border border-white/8 space-y-2">
+                  {/* Caption Size, Position & Accent Color Controls */}
+                  <div className="mt-2.5 pt-2.5 border-t border-white/6 space-y-2">
                   <div className="grid grid-cols-2 gap-2">
                     <div>
                       <div className="flex justify-between text-[10px] text-zinc-400 mb-0.5">
@@ -1715,7 +2916,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   );
                 })}
               </div>
-            </div>
+              </div>
+            )}
           </div>
         )}
       </div>

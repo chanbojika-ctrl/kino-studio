@@ -10,6 +10,7 @@ import {
   Square,
   Sparkles,
   Trash2,
+  Film,
 } from 'lucide-react';
 import {
   AmbientScoreMood,
@@ -18,7 +19,7 @@ import {
   ShotClip,
   SubtitleCue,
 } from '../types/cinema';
-import { LUT_PRESETS, STARTER_STILLS } from '../data/starterProject';
+import { LUT_PRESETS } from '../data/starterProject';
 import {
   KHMER_STAR_VOICES,
   KhmerVoicePreset,
@@ -28,6 +29,7 @@ import {
   saveClonedVoice,
 } from '../data/khmerVoices';
 import { shapeVoiceAudioDataUrl } from '../utils/audioProcessor';
+import { SOUND_FX_LIBRARY, SoundFxPreset, generateSfxWavBlob } from '../utils/sfxGenerator';
 import { TRANSLATIONS } from '../i18n/translations';
 import { saveBlobToMediaStore } from '../utils/mediaStore';
 
@@ -92,9 +94,10 @@ export const MediaBinPanel: React.FC<MediaBinPanelProps> = ({
   const [transcribing, setTranscribing] = useState(false);
   const [transcribeError, setTranscribeError] = useState<string | null>(null);
 
-  // Score synth state
+  // Score synth & SFX state
   const [selectedMood, setSelectedMood] = useState<AmbientScoreMood>('ancient_drone');
   const [scoreVol, setScoreVol] = useState(0.55);
+  const [busySfxId, setBusySfxId] = useState<string | null>(null);
 
   // Live microphone recording state
   const [isRecordingMic, setIsRecordingMic] = useState(false);
@@ -575,7 +578,7 @@ export const MediaBinPanel: React.FC<MediaBinPanelProps> = ({
           }`}
         >
           <Music className="w-3.5 h-3.5 shrink-0" />
-          <span>{language === 'km' ? 'ភ្លេង' : 'Score'}</span>
+          <span>{language === 'km' ? 'ភ្លេង & SFX' : 'Audio FX'}</span>
         </button>
       </div>
 
@@ -599,64 +602,17 @@ export const MediaBinPanel: React.FC<MediaBinPanelProps> = ({
               <span>{t.importMedia}</span>
             </button>
 
-            <div className="pt-1">
-              <div className="text-[11px] font-medium text-zinc-400 mb-2">
-                {language === 'km' ? 'ប្លង់រូបភាពភាពយន្តគំរូ' : 'Cinema Reference Stills'}
-              </div>
-              <div className="space-y-2">
-                {STARTER_STILLS.map((still) => (
-                  <div
-                    key={still.id}
-                    className="group rounded-md border border-white/8 bg-[#151820] overflow-hidden hover:border-white/20 transition-colors"
-                  >
-                    <div className="relative aspect-video bg-black">
-                      <img
-                        src={still.url}
-                        alt={still.titleEn}
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover"
-                      />
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onAddShot({
-                            id: `clip-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-                            title: language === 'km' ? still.title : still.titleEn,
-                            slugline: still.titleEn.toUpperCase(),
-                            mediaType: 'image',
-                            mediaUrl: still.url,
-                            durationSec: 4.5,
-                            trimStartSec: 0,
-                            shotSize: still.shotSize,
-                            lens: still.lens,
-                            cameraMove: 'dolly_in',
-                            motionIntensity: 55,
-                            transitionIn: 'crossfade',
-                            transitionDurationSec: 0.6,
-                            lighting: 'Natural Cinema Grade',
-                            dialogue: '',
-                            titleOverlay: '',
-                            titlePosition: 'none',
-                            visualPrompt: still.titleEn,
-                            grade: { lut: 'angkor_amber', ...LUT_PRESETS.angkor_amber.grade },
-                          })
-                        }
-                        className="absolute bottom-2 right-2 px-2 py-1 rounded bg-amber-400 text-zinc-950 text-[11px] font-semibold flex items-center gap-1 opacity-95 hover:bg-amber-300 shadow"
-                      >
-                        <Plus className="w-3 h-3" />
-                        <span>{t.addShot}</span>
-                      </button>
-                    </div>
-                    <div className="px-2.5 py-2">
-                      <div className="text-xs font-medium text-zinc-200 truncate">
-                        {language === 'km' ? still.title : still.titleEn}
-                      </div>
-                      <div className="text-[11px] text-zinc-500 mt-0.5 font-mono-tc">
-                        {still.shotSize} · {still.lens}
-                      </div>
-                    </div>
-                  </div>
-                ))}
+            <div className="pt-2">
+              <div className="rounded-md border border-white/8 bg-[#12151C] p-4 text-center space-y-2">
+                <Film className="w-5 h-5 text-zinc-500 mx-auto" />
+                <div className="text-xs font-medium text-zinc-300">
+                  {language === 'km' ? 'មិនទាន់មានឯកសារមេឌាទេ' : 'No media loaded yet'}
+                </div>
+                <p className="text-[11px] leading-relaxed text-zinc-500">
+                  {language === 'km'
+                    ? 'ផ្ទុកវីដេអូ រូបភាព ឬសំឡេងផ្ទាល់ខ្លួនរបស់អ្នក ដើម្បីចាប់ផ្ដើមកាត់ត។'
+                    : 'Upload your own video clips, images, or audio files to start editing.'}
+                </p>
               </div>
             </div>
           </>
@@ -1072,59 +1028,136 @@ export const MediaBinPanel: React.FC<MediaBinPanelProps> = ({
         )}
 
         {subTab === 'score' && (
-          <div className="space-y-3">
-            <div className="text-xs font-medium text-zinc-200">{t.scoreSynth}</div>
-            <p className="text-[11px] text-zinc-400 leading-relaxed">
-              {language === 'km'
-                ? 'សំយោគភ្លេងបរិយាកាសភាពយន្តផ្ទាល់ដោយ Web Audio Engine ដាក់លើ Track A2។'
-                : 'Synthesize real-time atmospheric cinema soundbeds directly on Track A2.'}
-            </p>
-            <div className="space-y-1.5">
-              {(
-                [
-                  { id: 'ancient_drone', label: 'Ancient Horizon Drone', desc: 'Deep resonant D-minor pad' },
-                  { id: 'noir_rain', label: 'Nocturnal Rain Ambience', desc: 'Filtered city rainfall texture' },
-                  { id: 'tension_pulse', label: 'Thriller Tension Pulse', desc: 'Sub bass + rhythmic sonar' },
-                  { id: 'horizon_strings', label: 'Horizon Fifths', desc: 'Warm sustained open harmonics' },
-                  { id: 'none', label: 'Mute Score Track', desc: 'Remove ambient synth' },
-                ] as Array<{ id: AmbientScoreMood; label: string; desc: string }>
-              ).map((m) => (
-                <button
-                  key={m.id}
-                  type="button"
-                  onClick={() => {
-                    setSelectedMood(m.id);
-                    onSetAmbientScore(m.id, scoreVol);
-                  }}
-                  className={`w-full text-left px-3 py-2 rounded border transition-colors ${
-                    selectedMood === m.id
-                      ? 'bg-amber-400/12 border-amber-400/50 text-amber-200'
-                      : 'bg-[#161922] border-white/8 text-zinc-300 hover:border-white/20'
-                  }`}
-                >
-                  <div className="text-xs font-medium">{m.label}</div>
-                  <div className="text-[10px] text-zinc-500">{m.desc}</div>
-                </button>
-              ))}
-            </div>
-            <div>
-              <div className="flex justify-between text-[11px] text-zinc-400 mb-1">
-                <span>{language === 'km' ? 'កម្រិតសំឡេងភ្លេង' : 'Score Volume'}</span>
-                <span className="font-mono-tc">{Math.round(scoreVol * 100)}%</span>
+          <div className="space-y-4">
+            {/* Pro Sound FX WAV Library */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-amber-300">
+                  {language === 'km' ? 'សំឡេង Sound FX (WAV)' : 'Pro Sound FX Library'}
+                </span>
+                <span className="text-[10px] font-mono-tc text-zinc-500">A2</span>
               </div>
-              <input
-                type="range"
-                min={0}
-                max={1}
-                step={0.05}
-                value={scoreVol}
-                onChange={(e) => {
-                  const v = Number(e.target.value);
-                  setScoreVol(v);
-                  onSetAmbientScore(selectedMood, v);
-                }}
-                className="w-full"
-              />
+              <div className="grid grid-cols-1 gap-1.5">
+                {SOUND_FX_LIBRARY.map((sfx: SoundFxPreset) => {
+                  const isBusy = busySfxId === sfx.id;
+                  return (
+                    <div
+                      key={sfx.id}
+                      className="px-2.5 py-2 rounded border border-white/8 bg-[#151821] flex items-center justify-between gap-2"
+                    >
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={async () => {
+                          setBusySfxId(sfx.id);
+                          try {
+                            const { wavBlob } = await generateSfxWavBlob(sfx.id);
+                            const url = URL.createObjectURL(wavBlob);
+                            const audio = new Audio(url);
+                            audio.onended = () => URL.revokeObjectURL(url);
+                            void audio.play().catch(() => {});
+                          } finally {
+                            setBusySfxId(null);
+                          }
+                        }}
+                        className="text-left min-w-0 flex-1 hover:text-amber-200 transition-colors"
+                        title={language === 'km' ? 'ចុចដើម្បីស្ដាប់សាកល្បង' : 'Preview Sound FX'}
+                      >
+                        <div className="text-[11px] font-medium text-zinc-200 truncate">
+                          {language === 'km' ? sfx.nameKm : sfx.nameEn}
+                        </div>
+                        <div className="text-[10px] font-mono-tc text-zinc-500 tabular-nums">
+                          {language === 'km' ? sfx.categoryKm : sfx.categoryEn} · {sfx.durationSec.toFixed(1)}s
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={async () => {
+                          setBusySfxId(sfx.id);
+                          try {
+                            const { wavBlob, durationSec } = await generateSfxWavBlob(sfx.id);
+                            const storedUrl = await saveBlobToMediaStore(wavBlob, `sfx-${sfx.id}-${Date.now()}`);
+                            onAddAudioClip({
+                              id: `sfx-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+                              track: 'A2',
+                              title: `SFX · ${language === 'km' ? sfx.nameKm : sfx.nameEn}`,
+                              sourceType: 'upload',
+                              audioUrl: storedUrl,
+                              startTimeSec: Number(currentTime.toFixed(1)),
+                              durationSec,
+                              volume: 0.9,
+                            });
+                          } finally {
+                            setBusySfxId(null);
+                          }
+                        }}
+                        className="px-2 py-1 rounded bg-amber-400/15 hover:bg-amber-400 hover:text-zinc-950 border border-amber-400/35 text-amber-300 text-[10px] font-semibold flex items-center gap-1 shrink-0 transition-colors"
+                        title={language === 'km' ? 'បញ្ចូលទៅ Track A2 ត្រង់ Playhead' : 'Insert at Playhead (A2)'}
+                      >
+                        {isBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : <Plus className="w-3 h-3" />}
+                        <span>A2</span>
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="pt-3 border-t border-white/8 space-y-2.5">
+              <div className="text-xs font-medium text-zinc-200">{t.scoreSynth}</div>
+              <p className="text-[11px] text-zinc-400 leading-relaxed">
+                {language === 'km'
+                  ? 'សំយោគភ្លេងបរិយាកាសភាពយន្តផ្ទាល់ដោយ Web Audio Engine ដាក់លើ Track A2។'
+                  : 'Synthesize real-time atmospheric cinema soundbeds directly on Track A2.'}
+              </p>
+              <div className="space-y-1.5">
+                {(
+                  [
+                    { id: 'ancient_drone', label: 'Ancient Horizon Drone', desc: 'Deep resonant D-minor pad' },
+                    { id: 'noir_rain', label: 'Nocturnal Rain Ambience', desc: 'Filtered city rainfall texture' },
+                    { id: 'tension_pulse', label: 'Thriller Tension Pulse', desc: 'Sub bass + rhythmic sonar' },
+                    { id: 'horizon_strings', label: 'Horizon Fifths', desc: 'Warm sustained open harmonics' },
+                    { id: 'none', label: 'Mute Score Track', desc: 'Remove ambient synth' },
+                  ] as Array<{ id: AmbientScoreMood; label: string; desc: string }>
+                ).map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => {
+                      setSelectedMood(m.id);
+                      onSetAmbientScore(m.id, scoreVol);
+                    }}
+                    className={`w-full text-left px-3 py-2 rounded border transition-colors ${
+                      selectedMood === m.id
+                        ? 'bg-amber-400/12 border-amber-400/50 text-amber-200'
+                        : 'bg-[#161922] border-white/8 text-zinc-300 hover:border-white/20'
+                    }`}
+                  >
+                    <div className="text-xs font-medium">{m.label}</div>
+                    <div className="text-[10px] text-zinc-500">{m.desc}</div>
+                  </button>
+                ))}
+              </div>
+              <div>
+                <div className="flex justify-between text-[11px] text-zinc-400 mb-1">
+                  <span>{language === 'km' ? 'កម្រិតសំឡេងភ្លេង' : 'Score Volume'}</span>
+                  <span className="font-mono-tc">{Math.round(scoreVol * 100)}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={scoreVol}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    setScoreVol(v);
+                    onSetAmbientScore(selectedMood, v);
+                  }}
+                  className="w-full"
+                />
+              </div>
             </div>
           </div>
         )}

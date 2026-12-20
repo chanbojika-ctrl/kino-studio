@@ -22,6 +22,9 @@ import {
   EyeOff,
   Volume2,
   VolumeX,
+  Wand2,
+  Loader2,
+  Disc,
 } from 'lucide-react';
 import {
   AudioTrackClip,
@@ -42,7 +45,7 @@ import {
 import { formatShortSec } from '../utils/timecode';
 import { playheadBus } from '../utils/playheadBus';
 import { resolveMediaUrl, getSyncResolvedUrl } from '../utils/mediaStore';
-import { getAudioWaveformPeaks } from '../utils/audioWaveform';
+import { AudioWaveformCanvas } from './AudioWaveformCanvas';
 import { TRANSLATIONS } from '../i18n/translations';
 
 interface TimelinePanelProps {
@@ -78,6 +81,7 @@ interface TimelinePanelProps {
   onTrimClipStart: (id: string, trimStartSec: number, durationSec: number) => void;
   onMoveAudioClip: (id: string, startTimeSec: number) => void;
   onResizeAudioClip: (id: string, durationSec: number) => void;
+  onUpdateAudioClip?: (id: string, patch: Partial<AudioTrackClip>) => void;
   onDeleteAudioClip: (id: string) => void;
   onMoveSubtitle: (id: string, startTimeSec: number) => void;
   onResizeSubtitle: (id: string, endTimeSec: number) => void;
@@ -87,6 +91,9 @@ interface TimelinePanelProps {
   onUndo: () => void;
   onRedo: () => void;
   onResetProject: () => void;
+  autoEditionLoading?: boolean;
+  onAutoEdition?: () => void;
+  onOpenRingTools?: () => void;
 }
 
 export const TimelinePanel: React.FC<TimelinePanelProps> = ({
@@ -122,6 +129,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
   onTrimClipStart,
   onMoveAudioClip,
   onResizeAudioClip,
+  onUpdateAudioClip,
   onDeleteAudioClip,
   onMoveSubtitle,
   onResizeSubtitle,
@@ -131,6 +139,9 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
   onUndo,
   onRedo,
   onResetProject,
+  autoEditionLoading,
+  onAutoEdition,
+  onOpenRingTools,
 }) => {
   const t = TRANSLATIONS[language];
   const [pxPerSec, setPxPerSec] = useState(34);
@@ -139,7 +150,11 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
   const [dropTargetClipId, setDropTargetClipId] = useState<string | null>(null);
   const [trimReadout, setTrimReadout] = useState<string | null>(null);
   const [resolvedThumbs, setResolvedThumbs] = useState<Record<string, string>>({});
-  const [wavePeaks, setWavePeaks] = useState<Record<string, number[]>>({});
+  const [hoverAudioCue, setHoverAudioCue] = useState<{
+    audioId: string;
+    xPx: number;
+    timeSec: number;
+  } | null>(null);
 
   const trackContainerRef = useRef<HTMLDivElement | null>(null);
   const needleRef = useRef<HTMLDivElement | null>(null);
@@ -161,23 +176,6 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
       cancelled = true;
     };
   }, [clips, resolvedThumbs]);
-
-  // Decode real audio waveforms for A1/A2 uploaded, TTS, or mic audio clips
-  useEffect(() => {
-    let cancelled = false;
-    audioClips.forEach((ac) => {
-      if (ac.sourceType !== 'synth' && ac.audioUrl && !wavePeaks[ac.id]) {
-        void getAudioWaveformPeaks(ac.audioUrl, 40).then((peaks) => {
-          if (!cancelled && peaks.length > 0) {
-            setWavePeaks((prev) => ({ ...prev, [ac.id]: peaks }));
-          }
-        });
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [audioClips, wavePeaks]);
 
   useEffect(() => {
     if (needleRef.current) {
@@ -233,6 +231,13 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
     startX: number;
     startTimeSec: number;
     origEndSec: number;
+  } | null>(null);
+  const draggingFadeRef = useRef<{
+    audioId: string;
+    side: 'in' | 'out';
+    startX: number;
+    origFadeSec: number;
+    durationSec: number;
   } | null>(null);
   const draggingKfRef = useRef<{
     clipId: string;
@@ -305,6 +310,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
     trimmingStartRef.current = null;
     draggingAudioRef.current = null;
     resizingAudioRef.current = null;
+    draggingFadeRef.current = null;
     draggingSubRef.current = null;
     resizingSubRef.current = null;
     draggingKfRef.current = null;
@@ -312,7 +318,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
   };
 
   return (
-    <section className="h-[270px] border-t border-white/8 bg-[#0E1014] flex flex-col shrink-0">
+    <section className="h-[286px] border-t border-white/8 bg-[#0E1014] flex flex-col shrink-0">
       {/* Timeline Action Bar */}
       <div className="h-10 px-4 border-b border-white/8 bg-[#12151B] flex items-center justify-between gap-4 shrink-0">
         <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
@@ -330,10 +336,12 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
             onClick={onRedo}
             disabled={!canRedo}
             title="Redo (Ctrl+Shift+Z)"
-            className="p-1.5 text-zinc-300 bg-[#1B1F27] hover:bg-zinc-700/70 disabled:opacity-35 rounded transition-colors shrink-0 mr-1"
+            className="p-1.5 text-zinc-300 bg-[#1B1F27] hover:bg-zinc-700/70 disabled:opacity-35 rounded transition-colors shrink-0"
           >
             <Redo2 className="w-3.5 h-3.5" />
           </button>
+
+          <div className="w-px h-4 bg-white/10 mx-1 shrink-0" />
 
           <button
             type="button"
@@ -344,6 +352,37 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
             <Scissors className="w-3.5 h-3.5 text-amber-400" />
             <span>{t.splitAtPlayhead}</span>
           </button>
+
+          {onAutoEdition && (
+            <button
+              type="button"
+              onClick={onAutoEdition}
+              disabled={autoEditionLoading || clips.length === 0}
+              title={language === 'km' ? 'កាត់តស្វ័យប្រវត្តិដោយ AI (Auto Edition)' : 'AI 1-Click Auto Edition'}
+              className="px-2.5 py-1 text-xs text-amber-200 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/35 disabled:opacity-45 rounded flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+            >
+              {autoEditionLoading ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-300" />
+              ) : (
+                <Wand2 className="w-3.5 h-3.5 text-amber-300" />
+              )}
+              <span>{language === 'km' ? 'កាត់ត AI' : 'Auto Edit'}</span>
+            </button>
+          )}
+
+          {onOpenRingTools && (
+            <button
+              type="button"
+              onClick={onOpenRingTools}
+              title={language === 'km' ? 'បើកម៉ឺនុយរង្វង់ Ring Tools (R)' : 'Open Ring Tools Dial (R)'}
+              className="px-2.5 py-1 text-xs text-amber-200 bg-[#1B1F27] hover:bg-amber-400 hover:text-zinc-950 border border-amber-400/30 rounded-full flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+            >
+              <Disc className="w-3.5 h-3.5" />
+              <span>Ring Tools</span>
+            </button>
+          )}
+
+          <div className="w-px h-4 bg-white/10 mx-1 shrink-0" />
 
           <button
             type="button"
@@ -370,6 +409,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
 
           {selectedClipId && (
             <>
+              <div className="w-px h-4 bg-white/10 mx-1 shrink-0" />
               <button
                 type="button"
                 onClick={() => {
@@ -519,7 +559,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
               {hideTitles ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
             </button>
           </div>
-          <div className="h-10 border-b border-white/5 px-2.5 flex items-center justify-between gap-1 text-xs text-zinc-400">
+          <div className="h-12 border-b border-white/5 px-2.5 flex items-center justify-between gap-1 text-xs text-zinc-400">
             <div className="flex items-center gap-1.5 min-w-0">
               <Mic className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
               <span className="truncate">A1 Voice</span>
@@ -533,7 +573,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
               {muteA1 ? <VolumeX className="w-3 h-3" /> : <Volume2 className="w-3 h-3" />}
             </button>
           </div>
-          <div className="h-10 border-b border-white/5 px-2.5 flex items-center justify-between gap-1 text-xs text-zinc-400">
+          <div className="h-12 border-b border-white/5 px-2.5 flex items-center justify-between gap-1 text-xs text-zinc-400">
             <div className="flex items-center gap-1.5 min-w-0">
               <Music className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
               <span className="truncate">A2 Score</span>
@@ -592,6 +632,19 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
               const nextDur = Math.max(1.0, Number((origDur - clampedDelta).toFixed(1)));
               setTrimReadout(`In ${nextTrim.toFixed(1)}s · ${nextDur.toFixed(1)}s`);
               onTrimClipStart(clipId, nextTrim, nextDur);
+              return;
+            }
+            if (draggingFadeRef.current && onUpdateAudioClip) {
+              const { audioId, side, startX, origFadeSec, durationSec } = draggingFadeRef.current;
+              const deltaSec = (e.clientX - startX) / pxPerSec;
+              const maxFade = Math.min(2.0, durationSec * 0.45);
+              const rawFade = side === 'in' ? origFadeSec + deltaSec : origFadeSec - deltaSec;
+              const nextFade = Math.max(0, Math.min(maxFade, Number(rawFade.toFixed(1))));
+              setTrimReadout(`${side === 'in' ? 'Fade In' : 'Fade Out'} ${nextFade.toFixed(1)}s`);
+              onUpdateAudioClip(
+                audioId,
+                side === 'in' ? { fadeInSec: nextFade } : { fadeOutSec: nextFade }
+              );
               return;
             }
             if (draggingAudioRef.current) {
@@ -815,6 +868,25 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                       </div>
                     </button>
 
+                    {/* Native audio waveform cue strip for V1 video clips */}
+                    {win.clip.mediaType === 'video' && win.clip.mediaUrl && (
+                      <div className="absolute left-0 right-0 bottom-0 h-4 pointer-events-none z-0 opacity-85">
+                        <AudioWaveformCanvas
+                          audioUrl={win.clip.mediaUrl}
+                          durationSec={win.clip.durationSec}
+                          sourceOffsetSec={win.clip.trimStartSec}
+                          playbackRate={win.clip.playbackRate ?? 1}
+                          volume={win.clip.videoVolume ?? 1}
+                          muted={Boolean(win.clip.videoMuted)}
+                          fadeInSec={win.clip.fadeInSec ?? 0}
+                          fadeOutSec={win.clip.fadeOutSec ?? 0}
+                          variant="video"
+                          compact
+                          showEmptyLine={false}
+                        />
+                      </div>
+                    )}
+
                     {/* Keyframe Interpolation Curve Overlay & Interactive Diamond Markers */}
                     {win.clip.keyframes && win.clip.keyframes.length > 0 && (() => {
                       const kfs = sortKeyframes(win.clip.keyframes);
@@ -969,164 +1041,249 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                 ))}
             </div>
 
-            {/* A1 Voiceover Track (Draggable + Right-Edge Resize + Real Decoded Waveform) */}
-            <div className={`h-10 border-b border-white/5 relative bg-[#0D0F13] transition-opacity ${muteA1 ? 'opacity-35' : ''}`}>
-              {a1Clips.map((ac) => {
-                const wPx = Math.max(36, ac.durationSec * pxPerSec - 2);
-                const isAudioSel = ac.id === selectedAudioId;
-                const realPeaks = wavePeaks[ac.id];
-                const bars = realPeaks && realPeaks.length > 0 ? realPeaks : null;
-                const barCount = bars ? bars.length : Math.min(48, Math.max(8, Math.floor(wPx / 5)));
-                const dPath = Array.from({ length: barCount })
-                  .map((_, idx) => {
-                    const x = (idx / barCount) * 100;
-                    const amp = bars
-                      ? bars[idx]
-                      : Math.abs(Math.sin((idx + 1) * 1.7 + ac.durationSec));
-                    const y = 94 - Math.round(78 * amp);
-                    return `M${x.toFixed(1)},100 L${x.toFixed(1)},${y}`;
-                  })
-                  .join(' ');
-                return (
-                  <div
-                    key={ac.id}
-                    onMouseDown={(e) => {
-                      e.stopPropagation();
-                      onSelectAudio(ac.id);
-                      draggingAudioRef.current = {
-                        audioId: ac.id,
-                        startX: e.clientX,
-                        origStartSec: ac.startTimeSec,
-                      };
-                    }}
-                    style={{
-                      left: ac.startTimeSec * pxPerSec,
-                      width: wPx,
-                    }}
-                    title={language === 'km' ? 'អូសឆ្វេង/ស្ដាំ ឬទាញគែមស្ដាំដើម្បីកែប្រវែង' : 'Drag to move or resize edge'}
-                    className={`group absolute top-1 bottom-1 rounded border pl-2 pr-0 flex items-center justify-between gap-1 overflow-hidden cursor-grab active:cursor-grabbing ${
-                      isAudioSel
-                        ? 'bg-emerald-500/28 border-emerald-300 ring-1 ring-emerald-400/50'
-                        : 'bg-emerald-500/16 border-emerald-400/35 hover:border-emerald-300/70'
-                    }`}
-                  >
-                    <svg
-                      viewBox="0 0 100 100"
-                      preserveAspectRatio="none"
-                      className="absolute inset-0 w-full h-full opacity-30 pointer-events-none"
-                    >
-                      <path d={dPath} stroke="#6EE7B7" strokeWidth="1.5" fill="none" />
-                    </svg>
-                    <span className="relative z-10 text-[10px] text-emerald-100 truncate flex-1">{ac.title}</span>
-                    <button
-                      type="button"
-                      onMouseDown={(e) => e.stopPropagation()}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onDeleteAudioClip(ac.id);
-                      }}
-                      className="relative z-10 text-emerald-200/80 hover:text-red-300 text-[10px] px-1 shrink-0"
-                      title="Remove Audio"
-                    >
-                      ×
-                    </button>
-                    <div
-                      onMouseDown={(e) => {
-                        e.stopPropagation();
-                        onSelectAudio(ac.id);
-                        resizingAudioRef.current = {
-                          audioId: ac.id,
-                          startX: e.clientX,
-                          origStartSec: ac.startTimeSec,
-                          origDur: ac.durationSec,
-                        };
-                      }}
-                      title="Drag to resize audio duration"
-                      className="relative z-10 w-1.5 h-full cursor-ew-resize bg-transparent group-hover:bg-emerald-300/40 hover:bg-emerald-300 shrink-0"
-                    />
-                  </div>
-                );
-              })}
-            </div>
+            {/* A1 & A2 Audio Tracks (High-DPI Peak+RMS Waveforms, Fade Handles, Hover Cue Crosshair) */}
+            {([
+              { id: 'A1', clips: a1Clips, muted: muteA1, bg: 'bg-[#0D0F13]', minW: 36, variant: 'voice' as const },
+              { id: 'A2', clips: a2Clips, muted: muteA2, bg: 'bg-[#0B0C0E]', minW: 48, variant: 'score' as const },
+            ]).map((track) => {
+              const isVoice = track.variant === 'voice';
+              return (
+                <div
+                  key={track.id}
+                  className={`h-12 border-b border-white/5 relative ${track.bg} transition-opacity ${
+                    track.muted ? 'opacity-40' : ''
+                  }`}
+                >
+                  {track.clips.map((ac) => {
+                    const wPx = Math.max(track.minW, ac.durationSec * pxPerSec - 2);
+                    const isAudioSel = ac.id === selectedAudioId;
+                    const cueFracs = markers
+                      .filter(
+                        (mk) =>
+                          mk.timeSec > ac.startTimeSec &&
+                          mk.timeSec < ac.startTimeSec + ac.durationSec
+                      )
+                      .map((mk) => (mk.timeSec - ac.startTimeSec) / Math.max(0.1, ac.durationSec));
+                    const hover =
+                      hoverAudioCue && hoverAudioCue.audioId === ac.id ? hoverAudioCue : null;
+                    const fadeInFrac = Math.min(0.48, (ac.fadeInSec ?? 0) / Math.max(0.1, ac.durationSec));
+                    const fadeOutFrac = Math.min(0.48, (ac.fadeOutSec ?? 0) / Math.max(0.1, ac.durationSec));
+                    const fadeInPx = Math.max(0, fadeInFrac * wPx);
+                    const fadeOutPx = Math.max(0, fadeOutFrac * wPx);
+                    const volPct = Math.round((ac.volume ?? 1) * 100);
 
-            {/* A2 Score Track (Draggable + Right-Edge Resize + Waveform) */}
-            <div className={`h-10 border-b border-white/5 relative bg-[#0B0C0E] transition-opacity ${muteA2 ? 'opacity-35' : ''}`}>
-              {a2Clips.map((ac) => {
-                const wPx = Math.max(48, ac.durationSec * pxPerSec - 2);
-                const isAudioSel = ac.id === selectedAudioId;
-                const realPeaks = wavePeaks[ac.id];
-                const bars = realPeaks && realPeaks.length > 0 ? realPeaks : null;
-                const barCount = bars ? bars.length : Math.min(56, Math.max(10, Math.floor(wPx / 6)));
-                const dPath = Array.from({ length: barCount })
-                  .map((_, idx) => {
-                    const x = (idx / barCount) * 100;
-                    const h = bars
-                      ? Math.round(74 * bars[idx])
-                      : 25 + Math.round(55 * Math.abs(Math.cos((idx + 1) * 0.9)));
-                    return `M${x.toFixed(1)},${50 - h / 2} L${x.toFixed(1)},${50 + h / 2}`;
-                  })
-                  .join(' ');
-                return (
-                  <div
-                    key={ac.id}
-                    onMouseDown={(e) => {
-                      e.stopPropagation();
-                      onSelectAudio(ac.id);
-                      draggingAudioRef.current = {
-                        audioId: ac.id,
-                        startX: e.clientX,
-                        origStartSec: ac.startTimeSec,
-                      };
-                    }}
-                    style={{
-                      left: ac.startTimeSec * pxPerSec,
-                      width: wPx,
-                    }}
-                    title={language === 'km' ? 'អូសឆ្វេង/ស្ដាំ ឬទាញគែមស្ដាំដើម្បីកែភ្លេង' : 'Drag to move or resize score'}
-                    className={`group absolute top-1 bottom-1 rounded border pl-2 pr-0 flex items-center justify-between gap-1 overflow-hidden cursor-grab active:cursor-grabbing ${
-                      isAudioSel
-                        ? 'bg-indigo-500/28 border-indigo-300 ring-1 ring-indigo-400/50'
-                        : 'bg-indigo-500/16 border-indigo-400/35 hover:border-indigo-300/70'
-                    }`}
-                  >
-                    <svg
-                      viewBox="0 0 100 100"
-                      preserveAspectRatio="none"
-                      className="absolute inset-0 w-full h-full opacity-25 pointer-events-none"
-                    >
-                      <path d={dPath} stroke="#A5B4FC" strokeWidth="1.2" fill="none" />
-                    </svg>
-                    <span className="relative z-10 text-[10px] text-indigo-100 truncate flex-1">{ac.title}</span>
-                    <button
-                      type="button"
-                      onMouseDown={(e) => e.stopPropagation()}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onDeleteAudioClip(ac.id);
-                      }}
-                      className="relative z-10 text-indigo-200/80 hover:text-red-300 text-[10px] px-1 shrink-0"
-                      title="Remove Score"
-                    >
-                      ×
-                    </button>
-                    <div
-                      onMouseDown={(e) => {
-                        e.stopPropagation();
-                        onSelectAudio(ac.id);
-                        resizingAudioRef.current = {
-                          audioId: ac.id,
-                          startX: e.clientX,
-                          origStartSec: ac.startTimeSec,
-                          origDur: ac.durationSec,
-                        };
-                      }}
-                      title="Drag to resize score duration"
-                      className="relative z-10 w-1.5 h-full cursor-ew-resize bg-transparent group-hover:bg-indigo-300/40 hover:bg-indigo-300 shrink-0"
-                    />
-                  </div>
-                );
-              })}
-            </div>
+                    return (
+                      <div
+                        key={ac.id}
+                        onMouseDown={(e) => {
+                          e.stopPropagation();
+                          onSelectAudio(ac.id);
+                          draggingAudioRef.current = {
+                            audioId: ac.id,
+                            startX: e.clientX,
+                            origStartSec: ac.startTimeSec,
+                          };
+                        }}
+                        onMouseMove={(e) => {
+                          if (
+                            draggingAudioRef.current ||
+                            resizingAudioRef.current ||
+                            draggingFadeRef.current
+                          ) {
+                            return;
+                          }
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          const localX = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+                          const cueTime =
+                            ac.startTimeSec + (localX / Math.max(1, rect.width)) * ac.durationSec;
+                          setHoverAudioCue({
+                            audioId: ac.id,
+                            xPx: localX,
+                            timeSec: cueTime,
+                          });
+                        }}
+                        onMouseLeave={() => {
+                          setHoverAudioCue((prev) => (prev?.audioId === ac.id ? null : prev));
+                        }}
+                        onDoubleClick={(e) => {
+                          e.stopPropagation();
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          const localX = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+                          const cueTime =
+                            ac.startTimeSec + (localX / Math.max(1, rect.width)) * ac.durationSec;
+                          onSelectAudio(ac.id);
+                          onSeek(cueTime);
+                        }}
+                        style={{
+                          left: ac.startTimeSec * pxPerSec,
+                          width: wPx,
+                        }}
+                        title={
+                          language === 'km'
+                            ? 'អូសឆ្វេង/ស្ដាំ · ចុចពីរដងដើម្បី Seek ត្រង់រលកសំឡេង · ទាញចំណុចកាច់ជ្រុងសម្រាប់ Fade'
+                            : 'Drag to move · Double-click waveform to seek · Drag corner handles to fade'
+                        }
+                        className={`group absolute top-1 bottom-1 rounded border overflow-hidden cursor-grab active:cursor-grabbing ${
+                          isVoice
+                            ? isAudioSel
+                              ? 'bg-emerald-950/70 border-emerald-300 ring-1 ring-emerald-400/50'
+                              : 'bg-emerald-950/45 border-emerald-400/35 hover:border-emerald-300/70'
+                            : isAudioSel
+                            ? 'bg-indigo-950/70 border-indigo-300 ring-1 ring-indigo-400/50'
+                            : 'bg-indigo-950/45 border-indigo-400/35 hover:border-indigo-300/70'
+                        }`}
+                      >
+                        {/* High-DPI Peak + RMS Waveform Canvas */}
+                        <div className="absolute inset-0 pointer-events-none">
+                          <AudioWaveformCanvas
+                            audioUrl={ac.sourceType !== 'synth' ? ac.audioUrl : undefined}
+                            synthMood={ac.synthMood}
+                            isSynth={ac.sourceType === 'synth'}
+                            durationSec={ac.durationSec}
+                            volume={ac.volume}
+                            muted={track.muted || (ac.volume ?? 1) <= 0.001}
+                            fadeInSec={ac.fadeInSec ?? 0}
+                            fadeOutSec={ac.fadeOutSec ?? 0}
+                            variant={track.variant}
+                            cueFracs={cueFracs}
+                          />
+                        </div>
+
+                        {/* Top label strip kept crisp over waveform */}
+                        <div className="relative z-10 flex items-center justify-between gap-1 px-1.5 pt-0.5 pointer-events-none">
+                          <span
+                            className={`text-[10px] leading-tight truncate px-1 rounded-sm bg-[#0B0C0E]/65 backdrop-blur-[1px] ${
+                              isVoice ? 'text-emerald-100' : 'text-indigo-100'
+                            }`}
+                          >
+                            {ac.title}
+                          </span>
+                          <div className="flex items-center gap-0.5 shrink-0 pointer-events-auto">
+                            {volPct !== 100 && wPx >= 72 && (
+                              <span
+                                className={`text-[9px] font-mono-tc tabular-nums px-1 rounded-sm bg-[#0B0C0E]/65 ${
+                                  isVoice ? 'text-emerald-300/90' : 'text-indigo-300/90'
+                                }`}
+                              >
+                                {volPct}%
+                              </span>
+                            )}
+                            <button
+                              type="button"
+                              onMouseDown={(e) => e.stopPropagation()}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onDeleteAudioClip(ac.id);
+                              }}
+                              className={`text-[10px] leading-none px-1 py-0.5 rounded-sm bg-[#0B0C0E]/60 hover:text-red-300 opacity-0 group-hover:opacity-100 transition-opacity ${
+                                isVoice ? 'text-emerald-200/80' : 'text-indigo-200/80'
+                              }`}
+                              title={isVoice ? 'Remove Audio' : 'Remove Score'}
+                            >
+                              ×
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* Interactive Fade-In / Fade-Out corner handles */}
+                        {onUpdateAudioClip && wPx >= 56 && (
+                          <>
+                            <div
+                              onMouseDown={(e) => {
+                                e.stopPropagation();
+                                onSelectAudio(ac.id);
+                                draggingFadeRef.current = {
+                                  audioId: ac.id,
+                                  side: 'in',
+                                  startX: e.clientX,
+                                  origFadeSec: ac.fadeInSec ?? 0,
+                                  durationSec: ac.durationSec,
+                                };
+                              }}
+                              style={{ left: Math.max(2, fadeInPx) }}
+                              title={
+                                language === 'km'
+                                  ? `អូសកែ Fade In (${(ac.fadeInSec ?? 0).toFixed(1)}s)`
+                                  : `Drag Fade In (${(ac.fadeInSec ?? 0).toFixed(1)}s)`
+                              }
+                              className="absolute top-0 -translate-x-1/2 w-2.5 h-2.5 cursor-ew-resize z-20 flex items-start justify-center opacity-0 group-hover:opacity-100 transition-opacity"
+                            >
+                              <span
+                                className={`w-1.5 h-1.5 rotate-45 mt-0.5 border border-zinc-950 ${
+                                  isVoice ? 'bg-emerald-200' : 'bg-indigo-200'
+                                }`}
+                              />
+                            </div>
+                            <div
+                              onMouseDown={(e) => {
+                                e.stopPropagation();
+                                onSelectAudio(ac.id);
+                                draggingFadeRef.current = {
+                                  audioId: ac.id,
+                                  side: 'out',
+                                  startX: e.clientX,
+                                  origFadeSec: ac.fadeOutSec ?? 0,
+                                  durationSec: ac.durationSec,
+                                };
+                              }}
+                              style={{ right: Math.max(2, fadeOutPx) }}
+                              title={
+                                language === 'km'
+                                  ? `អូសកែ Fade Out (${(ac.fadeOutSec ?? 0).toFixed(1)}s)`
+                                  : `Drag Fade Out (${(ac.fadeOutSec ?? 0).toFixed(1)}s)`
+                              }
+                              className="absolute top-0 translate-x-1/2 w-2.5 h-2.5 cursor-ew-resize z-20 flex items-start justify-center opacity-0 group-hover:opacity-100 transition-opacity"
+                            >
+                              <span
+                                className={`w-1.5 h-1.5 rotate-45 mt-0.5 border border-zinc-950 ${
+                                  isVoice ? 'bg-emerald-200' : 'bg-indigo-200'
+                                }`}
+                              />
+                            </div>
+                          </>
+                        )}
+
+                        {/* Hover Cue Crosshair + Exact Timecode Readout */}
+                        {hover && (
+                          <div
+                            style={{ left: hover.xPx }}
+                            className="absolute top-0 bottom-0 w-px bg-amber-300/80 pointer-events-none z-20"
+                          >
+                            <span
+                              className={`absolute bottom-0.5 px-1 rounded-sm bg-[#0B0C0E]/85 text-[9px] font-mono-tc tabular-nums text-amber-200 whitespace-nowrap ${
+                                hover.xPx > wPx - 46 ? 'right-1' : 'left-1'
+                              }`}
+                            >
+                              {hover.timeSec.toFixed(1)}s
+                            </span>
+                          </div>
+                        )}
+
+                        {/* Right-edge duration resize handle */}
+                        <div
+                          onMouseDown={(e) => {
+                            e.stopPropagation();
+                            onSelectAudio(ac.id);
+                            resizingAudioRef.current = {
+                              audioId: ac.id,
+                              startX: e.clientX,
+                              origStartSec: ac.startTimeSec,
+                              origDur: ac.durationSec,
+                            };
+                          }}
+                          title={isVoice ? 'Drag to resize audio duration' : 'Drag to resize score duration'}
+                          className={`absolute top-0 right-0 bottom-0 z-20 w-1.5 cursor-ew-resize bg-transparent transition-colors ${
+                            isVoice
+                              ? 'group-hover:bg-emerald-300/35 hover:bg-emerald-300'
+                              : 'group-hover:bg-indigo-300/35 hover:bg-indigo-300'
+                          }`}
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            })}
 
             {/* S1 Subtitles Track (Selectable + Draggable + Right-Edge Resize) */}
             <div className={`h-9 relative bg-[#0D0F13] transition-opacity ${hideSubs ? 'opacity-35' : ''}`}>

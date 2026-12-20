@@ -1,5 +1,18 @@
-import { AspectRatioMode, CaptionStyle, CaptionStyleConfig, ColorGrade, ShotClip, SubtitleCue } from '../types/cinema';
+import {
+  AspectRatioMode,
+  CaptionStyle,
+  CaptionStyleConfig,
+  ClipCutout,
+  ClipMask,
+  ClipRetouch,
+  ColorGrade,
+  FilmGrainConfig,
+  ShotClip,
+  SubtitleCue,
+} from '../types/cinema';
+import { getCachedStickerImage } from '../data/svgStickers';
 import { evaluateClipTransform } from './keyframes';
+import { drawFilmGrainOverlay } from './filmGrain';
 
 export interface ResolvedClipWindow {
   clip: ShotClip;
@@ -24,15 +37,168 @@ export function buildClipTimeline(clips: ShotClip[]): {
   return { windows, totalDuration: cursor };
 }
 
-export function buildCanvasFilter(grade: ColorGrade): string {
-  const brightness = 100 + grade.exposure * 1.4;
-  const contrast = grade.contrast;
-  const saturate = grade.saturation;
-  const sepia = grade.temperature > 0 ? Math.min(35, grade.temperature * 0.9) : 0;
-  const hue = grade.temperature < 0 ? grade.temperature * 0.6 : 0;
+export function buildCanvasFilter(grade: ColorGrade, retouch?: ClipRetouch): string {
+  const retouchBright = retouch?.brighten ? retouch.brighten * 0.28 : 0;
+  const retouchClarity = retouch?.clarity ? retouch.clarity * 0.24 : 0;
+  const retouchWarm = retouch?.warmth ?? 0;
+
+  const shadows = grade.shadows ?? 0;
+  const tint = grade.tint ?? 0;
+  const shadowBrightAdj = shadows > 0 ? shadows * 0.22 : shadows * 0.28;
+  const shadowContrastAdj = shadows > 0 ? -shadows * 0.24 : -shadows * 0.22;
+
+  const brightness = Math.max(40, 100 + grade.exposure * 1.4 + retouchBright + shadowBrightAdj);
+  const contrast = Math.max(55, grade.contrast + retouchClarity + shadowContrastAdj);
+  const saturate = Math.max(0, grade.saturation + (retouch?.warmth ? Math.max(-10, retouch.warmth * 0.3) : 0));
+  const effectiveTemp = grade.temperature + retouchWarm;
+  const sepia = effectiveTemp > 0 ? Math.min(35, effectiveTemp * 0.9) : 0;
+  const hue = (effectiveTemp < 0 ? effectiveTemp * 0.6 : 0) + tint * 0.45;
   const blur = grade.blur && grade.blur > 0 ? ` blur(${grade.blur.toFixed(1)}px)` : '';
 
   return `brightness(${brightness}%) contrast(${contrast}%) saturate(${saturate}%) sepia(${sepia}%) hue-rotate(${hue}deg)${blur}`;
+}
+
+const cutoutCanvasCache = new Map<string, HTMLCanvasElement>();
+let scratchCutoutCanvas: HTMLCanvasElement | null = null;
+
+function getCutoutProcessedSource(
+  source: HTMLImageElement | HTMLVideoElement,
+  cutout: ClipCutout | undefined,
+  cacheKey: string
+): HTMLImageElement | HTMLVideoElement | HTMLCanvasElement {
+  if (!cutout || cutout.mode === 'none') return source;
+
+  const isVideo = source instanceof HTMLVideoElement;
+  const rawW = isVideo ? source.videoWidth || 640 : source.naturalWidth || 640;
+  const rawH = isVideo ? source.videoHeight || 360 : source.naturalHeight || 360;
+  if (rawW === 0 || rawH === 0) return source;
+
+  const fullKey = `${cacheKey}|${cutout.mode}|${cutout.tolerance}`;
+  if (!isVideo) {
+    const cached = cutoutCanvasCache.get(fullKey);
+    if (cached) return cached;
+  }
+
+  // Cap offscreen keying resolution for crisp real-time 60fps performance
+  const maxDim = isVideo ? 560 : 960;
+  const scale = Math.min(1, maxDim / Math.max(rawW, rawH));
+  const w = Math.max(16, Math.round(rawW * scale));
+  const h = Math.max(16, Math.round(rawH * scale));
+
+  let canvas: HTMLCanvasElement;
+  if (isVideo) {
+    if (!scratchCutoutCanvas) scratchCutoutCanvas = document.createElement('canvas');
+    canvas = scratchCutoutCanvas;
+  } else {
+    canvas = document.createElement('canvas');
+  }
+  canvas.width = w;
+  canvas.height = h;
+  const cctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!cctx) return source;
+
+  try {
+    cctx.clearRect(0, 0, w, h);
+    cctx.drawImage(source, 0, 0, w, h);
+    const imgData = cctx.getImageData(0, 0, w, h);
+    const d = imgData.data;
+    const tol = Math.max(10, Math.min(130, cutout.tolerance || 48));
+    const featherRange = Math.max(12, tol * 0.45);
+
+    for (let i = 0; i < d.length; i += 4) {
+      const r = d[i];
+      const g = d[i + 1];
+      const b = d[i + 2];
+      let alphaFactor = 1;
+
+      if (cutout.mode === 'green_screen') {
+        const greenDominance = g - Math.max(r, b);
+        if (greenDominance > tol * 0.35 && g > 55) {
+          const strength = (greenDominance - tol * 0.35) / featherRange;
+          alphaFactor = Math.max(0, 1 - strength);
+        }
+      } else if (cutout.mode === 'blue_screen') {
+        const blueDominance = b - Math.max(r, g);
+        if (blueDominance > tol * 0.35 && b > 55) {
+          const strength = (blueDominance - tol * 0.35) / featherRange;
+          alphaFactor = Math.max(0, 1 - strength);
+        }
+      } else if (cutout.mode === 'dark_key') {
+        const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+        if (lum < tol * 1.45) {
+          alphaFactor = Math.max(0, (lum - tol * 0.45) / Math.max(8, tol));
+        }
+      } else if (cutout.mode === 'light_key') {
+        const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+        const threshold = 255 - tol * 1.45;
+        if (lum > threshold) {
+          alphaFactor = Math.max(0, (255 - lum) / Math.max(10, tol * 0.9));
+        }
+      }
+
+      if (alphaFactor < 1) {
+        d[i + 3] = Math.round(d[i + 3] * alphaFactor);
+      }
+    }
+    cctx.putImageData(imgData, 0, 0);
+    if (!isVideo) {
+      if (cutoutCanvasCache.size > 24) {
+        const firstKey = cutoutCanvasCache.keys().next().value;
+        if (firstKey) cutoutCanvasCache.delete(firstKey);
+      }
+      cutoutCanvasCache.set(fullKey, canvas);
+    }
+    return canvas;
+  } catch {
+    // Fallback if cross-origin asset without CORS blocks getImageData
+    return source;
+  }
+}
+
+function traceMaskSubPath(
+  ctx: CanvasRenderingContext2D,
+  mask: ClipMask,
+  width: number,
+  height: number
+) {
+  const scale = Math.max(0.2, Math.min(1.5, (mask.scale ?? 80) / 100));
+  const cx = width / 2 + ((mask.xPct ?? 0) / 100) * width;
+  const cy = height / 2 + ((mask.yPct ?? 0) / 100) * height;
+  const r = (Math.min(width, height) * 0.48) * scale;
+
+  if (mask.shape === 'circle') {
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+  } else if (mask.shape === 'rounded') {
+    const rw = width * 0.85 * scale;
+    const rh = height * 0.85 * scale;
+    ctx.roundRect(cx - rw / 2, cy - rh / 2, rw, rh, Math.min(rw, rh) * 0.14);
+  } else if (mask.shape === 'split_lr') {
+    const rw = width * 0.52 * scale;
+    ctx.rect(cx - rw, 0, rw * 2, height);
+  } else if (mask.shape === 'film_strip') {
+    const rw = width * 0.92;
+    const rh = height * 0.56 * scale;
+    ctx.rect(cx - rw / 2, cy - rh / 2, rw, rh);
+  } else if (mask.shape === 'heart') {
+    const hs = r * 0.95;
+    ctx.moveTo(cx, cy + hs * 0.72);
+    ctx.bezierCurveTo(cx - hs * 1.25, cy + hs * 0.08, cx - hs * 0.75, cy - hs * 0.92, cx, cy - hs * 0.3);
+    ctx.bezierCurveTo(cx + hs * 0.75, cy - hs * 0.92, cx + hs * 1.25, cy + hs * 0.08, cx, cy + hs * 0.72);
+    ctx.closePath();
+  } else if (mask.shape === 'star') {
+    const spikes = 5;
+    const outerR = r;
+    const innerR = r * 0.44;
+    for (let i = 0; i < spikes * 2; i++) {
+      const rad = i % 2 === 0 ? outerR : innerR;
+      const angle = (i * Math.PI) / spikes - Math.PI / 2;
+      const px = cx + Math.cos(angle) * rad;
+      const py = cy + Math.sin(angle) * rad;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+  }
 }
 
 function drawMediaWithMotion(
@@ -46,11 +212,36 @@ function drawMediaWithMotion(
   offsetX: number = 0,
   bypassGrade: boolean = false
 ) {
-  const srcW = source instanceof HTMLVideoElement ? source.videoWidth || 1280 : source.naturalWidth || 1280;
-  const srcH = source instanceof HTMLVideoElement ? source.videoHeight || 720 : source.naturalHeight || 720;
-  if (srcW === 0 || srcH === 0) return;
+  const effectiveSource = bypassGrade
+    ? source
+    : getCutoutProcessedSource(source, clip.cutout, `${clip.id}|${clip.mediaUrl}`);
 
-  const progress = Math.min(1, Math.max(0, localTime / Math.max(0.1, clip.durationSec)));
+  const fullSrcW =
+    effectiveSource instanceof HTMLVideoElement
+      ? effectiveSource.videoWidth || 1280
+      : effectiveSource instanceof HTMLCanvasElement
+      ? effectiveSource.width
+      : effectiveSource.naturalWidth || 1280;
+  const fullSrcH =
+    effectiveSource instanceof HTMLVideoElement
+      ? effectiveSource.videoHeight || 720
+      : effectiveSource instanceof HTMLCanvasElement
+      ? effectiveSource.height
+      : effectiveSource.naturalHeight || 720;
+  if (fullSrcW === 0 || fullSrcH === 0) return;
+
+  // Apply non-destructive crop (%)
+  const cropL = Math.max(0, Math.min(45, clip.crop?.left ?? 0)) / 100;
+  const cropR = Math.max(0, Math.min(45, clip.crop?.right ?? 0)) / 100;
+  const cropT = Math.max(0, Math.min(45, clip.crop?.top ?? 0)) / 100;
+  const cropB = Math.max(0, Math.min(45, clip.crop?.bottom ?? 0)) / 100;
+  const sx = fullSrcW * cropL;
+  const sy = fullSrcH * cropT;
+  const sw = Math.max(16, fullSrcW * Math.max(0.1, 1 - cropL - cropR));
+  const sh = Math.max(16, fullSrcH * Math.max(0.1, 1 - cropT - cropB));
+
+  const speedMult = clip.mediaType === 'image' ? Math.max(0.25, Math.min(4, clip.playbackRate ?? 1)) : 1;
+  const progress = Math.min(1, Math.max(0, (localTime * speedMult) / Math.max(0.1, clip.durationSec)));
   const intensity = (clip.motionIntensity ?? 50) / 100;
 
   let motionScale = 1;
@@ -74,8 +265,8 @@ function drawMediaWithMotion(
       break;
     case 'handheld':
       motionScale = 1 + 0.08 * intensity;
-      motionPanX = Math.sin(localTime * 3.1) * width * 0.009 * intensity;
-      motionPanY = Math.cos(localTime * 2.4) * height * 0.009 * intensity;
+      motionPanX = Math.sin(localTime * speedMult * 3.1) * width * 0.009 * intensity;
+      motionPanY = Math.cos(localTime * speedMult * 2.4) * height * 0.009 * intensity;
       break;
     case 'static':
     default:
@@ -87,11 +278,22 @@ function drawMediaWithMotion(
   const effectiveAlpha = Math.max(0, Math.min(1, alpha * kfOpacity));
 
   const targetAspect = width / height;
-  const srcAspect = srcW / srcH;
+  const srcAspect = sw / sh;
   const fitMode = clip.fitMode ?? 'cover';
 
+  ctx.save();
+  // Apply Shape Mask if configured
+  if (!bypassGrade && clip.mask && clip.mask.shape !== 'none') {
+    ctx.beginPath();
+    if (clip.mask.invert) {
+      ctx.rect(0, 0, width, height);
+    }
+    traceMaskSubPath(ctx, clip.mask, width, height);
+    ctx.clip(clip.mask.invert ? 'evenodd' : 'nonzero');
+  }
+
   // Blurred background fill plate for 'contain_blur'
-  if (fitMode === 'contain_blur') {
+  if (fitMode === 'contain_blur' && (!clip.cutout || clip.cutout.mode === 'none')) {
     let bgW = width;
     let bgH = height;
     if (srcAspect > targetAspect) {
@@ -105,8 +307,8 @@ function drawMediaWithMotion(
     ctx.globalAlpha = effectiveAlpha;
     ctx.filter = 'blur(24px) brightness(50%) saturate(115%)';
     ctx.translate(width / 2 + offsetX, height / 2);
-    if (clip.flipH) ctx.scale(-1, 1);
-    ctx.drawImage(source, -bgW * 0.55, -bgH * 0.55, bgW * 1.1, bgH * 1.1);
+    ctx.scale(clip.flipH ? -1 : 1, clip.flipV ? -1 : 1);
+    ctx.drawImage(effectiveSource, sx, sy, sw, sh, -bgW * 0.55, -bgH * 0.55, bgW * 1.1, bgH * 1.1);
     ctx.restore();
   }
 
@@ -121,7 +323,6 @@ function drawMediaWithMotion(
       baseH = width / srcAspect;
     }
   } else {
-    // contain_blur or contain_black
     if (srcAspect > targetAspect) {
       baseW = width;
       baseH = width / srcAspect;
@@ -142,15 +343,45 @@ function drawMediaWithMotion(
 
   ctx.save();
   ctx.globalAlpha = effectiveAlpha;
-  ctx.filter = bypassGrade ? 'none' : buildCanvasFilter(clip.grade);
+  ctx.filter = bypassGrade ? 'none' : buildCanvasFilter(clip.grade, clip.retouch);
   ctx.translate(width / 2 + userShiftX + offsetX, height / 2 + userShiftY);
   if (rotRad !== 0) {
     ctx.rotate(rotRad);
   }
-  if (clip.flipH) {
-    ctx.scale(-1, 1);
+  if (clip.flipH || clip.flipV) {
+    ctx.scale(clip.flipH ? -1 : 1, clip.flipV ? -1 : 1);
   }
-  ctx.drawImage(source, -drawW / 2 + motionPanX, -drawH / 2 + motionPanY, drawW, drawH);
+  ctx.drawImage(
+    effectiveSource,
+    sx,
+    sy,
+    sw,
+    sh,
+    -drawW / 2 + motionPanX,
+    -drawH / 2 + motionPanY,
+    drawW,
+    drawH
+  );
+
+  // Soft beauty retouch skin-smoothing glow pass
+  const retouchSmooth = !bypassGrade ? clip.retouch?.smooth ?? 0 : 0;
+  if (retouchSmooth > 4) {
+    ctx.globalCompositeOperation = 'screen';
+    ctx.globalAlpha = effectiveAlpha * Math.min(0.28, (retouchSmooth / 100) * 0.28);
+    ctx.filter = `blur(${Math.max(2, Math.round((retouchSmooth / 100) * 8))}px) brightness(106%)`;
+    ctx.drawImage(
+      effectiveSource,
+      sx,
+      sy,
+      sw,
+      sh,
+      -drawW / 2 + motionPanX,
+      -drawH / 2 + motionPanY,
+      drawW,
+      drawH
+    );
+  }
+  ctx.restore();
   ctx.restore();
 }
 
@@ -167,8 +398,11 @@ export interface RenderFrameOptions {
   showGuides?: boolean;
   compareSplit?: boolean;
   compareSplitPos?: number;
+  bypassGrade?: boolean;
   hideTitles?: boolean;
   hideSubs?: boolean;
+  filmGrain?: FilmGrainConfig;
+  fps?: number;
   brandLogoCanvas?: HTMLCanvasElement | null;
   brandLogoOptions?: {
     position: 'top_right' | 'top_left' | 'bottom_right' | 'bottom_left';
@@ -176,6 +410,7 @@ export interface RenderFrameOptions {
     opacity: number;
   };
   getMediaElement: (clip: ShotClip) => HTMLImageElement | HTMLVideoElement | null;
+  getAuxImage?: (url: string) => HTMLImageElement | null;
 }
 
 const kmWordSegmenter =
@@ -258,11 +493,15 @@ export function renderTimelineFrame(opts: RenderFrameOptions) {
     showGuides,
     compareSplit,
     compareSplitPos = 0.5,
+    bypassGrade = false,
     hideTitles,
     hideSubs,
+    filmGrain,
+    fps = 24,
     brandLogoCanvas,
     brandLogoOptions,
     getMediaElement,
+    getAuxImage,
   } = opts;
 
   ctx.fillStyle = '#050608';
@@ -299,23 +538,25 @@ export function renderTimelineFrame(opts: RenderFrameOptions) {
         height,
         prevWin.clip,
         prevWin.clip.durationSec,
-        (1 - tNorm) * envelopeAlpha
+        (1 - tNorm) * envelopeAlpha,
+        0,
+        bypassGrade
       );
     }
     if (activeMedia) {
-      drawMediaWithMotion(ctx, activeMedia, width, height, currentWin.clip, localTime, tNorm * envelopeAlpha);
+      drawMediaWithMotion(ctx, activeMedia, width, height, currentWin.clip, localTime, tNorm * envelopeAlpha, 0, bypassGrade);
     }
   } else if (inTransition && currentWin.clip.transitionIn === 'wipe_left' && prevWin) {
     const prevMedia = getMediaElement(prevWin.clip);
     if (prevMedia) {
-      drawMediaWithMotion(ctx, prevMedia, width, height, prevWin.clip, prevWin.clip.durationSec, envelopeAlpha);
+      drawMediaWithMotion(ctx, prevMedia, width, height, prevWin.clip, prevWin.clip.durationSec, envelopeAlpha, 0, bypassGrade);
     }
     if (activeMedia) {
       ctx.save();
       ctx.beginPath();
       ctx.rect(0, 0, width * tNorm, height);
       ctx.clip();
-      drawMediaWithMotion(ctx, activeMedia, width, height, currentWin.clip, localTime, envelopeAlpha);
+      drawMediaWithMotion(ctx, activeMedia, width, height, currentWin.clip, localTime, envelopeAlpha, 0, bypassGrade);
       ctx.restore();
     }
   } else if (inTransition && currentWin.clip.transitionIn === 'slide_left' && prevWin) {
@@ -330,7 +571,8 @@ export function renderTimelineFrame(opts: RenderFrameOptions) {
         prevWin.clip,
         prevWin.clip.durationSec,
         envelopeAlpha,
-        -width * ease
+        -width * ease,
+        bypassGrade
       );
     }
     if (activeMedia) {
@@ -342,7 +584,8 @@ export function renderTimelineFrame(opts: RenderFrameOptions) {
         currentWin.clip,
         localTime,
         envelopeAlpha,
-        width * (1 - ease)
+        width * (1 - ease),
+        bypassGrade
       );
     }
   } else if (inTransition && currentWin.clip.transitionIn === 'dip_black') {
@@ -350,30 +593,63 @@ export function renderTimelineFrame(opts: RenderFrameOptions) {
       const prevMedia = getMediaElement(prevWin.clip);
       if (prevMedia) {
         const dipOut = Math.max(0, 1 - tNorm * 2);
-        drawMediaWithMotion(ctx, prevMedia, width, height, prevWin.clip, prevWin.clip.durationSec, dipOut * envelopeAlpha);
+        drawMediaWithMotion(ctx, prevMedia, width, height, prevWin.clip, prevWin.clip.durationSec, dipOut * envelopeAlpha, 0, bypassGrade);
       }
     } else if (activeMedia) {
       const dipIn = prevWin ? Math.max(0, (tNorm - 0.5) * 2) : tNorm;
-      drawMediaWithMotion(ctx, activeMedia, width, height, currentWin.clip, localTime, dipIn * envelopeAlpha);
+      drawMediaWithMotion(ctx, activeMedia, width, height, currentWin.clip, localTime, dipIn * envelopeAlpha, 0, bypassGrade);
     }
   } else if (activeMedia) {
-    drawMediaWithMotion(ctx, activeMedia, width, height, currentWin.clip, localTime, envelopeAlpha);
+    drawMediaWithMotion(ctx, activeMedia, width, height, currentWin.clip, localTime, envelopeAlpha, 0, bypassGrade);
   }
 
-  // Temperature subtle color overlay
-  if (currentWin.clip.grade.temperature !== 0) {
+  // Temperature subtle color overlay (Cool Blue <-> Warm Amber)
+  if (!bypassGrade && currentWin.clip.grade.temperature !== 0) {
     ctx.save();
     if (currentWin.clip.grade.temperature > 0) {
-      ctx.fillStyle = `rgba(229, 169, 60, ${Math.min(0.16, currentWin.clip.grade.temperature * 0.004)})`;
+      ctx.fillStyle = `rgba(229, 169, 60, ${Math.min(0.18, currentWin.clip.grade.temperature * 0.0045)})`;
     } else {
-      ctx.fillStyle = `rgba(56, 132, 210, ${Math.min(0.18, Math.abs(currentWin.clip.grade.temperature) * 0.0045)})`;
+      ctx.fillStyle = `rgba(56, 132, 210, ${Math.min(0.2, Math.abs(currentWin.clip.grade.temperature) * 0.005)})`;
     }
     ctx.fillRect(0, 0, width, height);
     ctx.restore();
   }
 
+  // Tint subtle green <-> magenta balance overlay
+  const tintVal = !bypassGrade ? currentWin.clip.grade.tint ?? 0 : 0;
+  if (tintVal !== 0) {
+    ctx.save();
+    ctx.globalCompositeOperation = 'soft-light';
+    if (tintVal > 0) {
+      ctx.fillStyle = `rgba(232, 92, 168, ${Math.min(0.32, tintVal * 0.0095)})`;
+    } else {
+      ctx.fillStyle = `rgba(58, 196, 128, ${Math.min(0.32, Math.abs(tintVal) * 0.0095)})`;
+    }
+    ctx.fillRect(0, 0, width, height);
+    ctx.restore();
+  }
+
+  // Shadows lift (matte film toe) or crush (deep cinematic blacks)
+  const shadowsVal = !bypassGrade ? currentWin.clip.grade.shadows ?? 0 : 0;
+  if (shadowsVal !== 0) {
+    ctx.save();
+    if (shadowsVal > 0) {
+      // Lift shadow floor like analog print film using 'lighten' blend
+      const liftTone = Math.min(82, Math.round(shadowsVal * 1.85));
+      ctx.globalCompositeOperation = 'lighten';
+      ctx.fillStyle = `rgb(${liftTone}, ${liftTone + 2}, ${liftTone + 6})`;
+      ctx.fillRect(0, 0, width, height);
+    } else {
+      // Deepen blacks subtly via 'multiply' pass
+      ctx.globalCompositeOperation = 'multiply';
+      ctx.fillStyle = `rgba(12, 14, 20, ${Math.min(0.42, Math.abs(shadowsVal) * 0.0095)})`;
+      ctx.fillRect(0, 0, width, height);
+    }
+    ctx.restore();
+  }
+
   // Optical Film Halation / Warm Anamorphic Bloom
-  const halation = currentWin.clip.grade.halation ?? 0;
+  const halation = !bypassGrade ? currentWin.clip.grade.halation ?? 0 : 0;
   if (halation > 0) {
     ctx.save();
     ctx.globalCompositeOperation = 'screen';
@@ -393,7 +669,7 @@ export function renderTimelineFrame(opts: RenderFrameOptions) {
   }
 
   // Vignette
-  const vig = currentWin.clip.grade.vignette;
+  const vig = !bypassGrade ? currentWin.clip.grade.vignette : 0;
   if (vig > 0) {
     const grad = ctx.createRadialGradient(
       width / 2,
@@ -409,9 +685,9 @@ export function renderTimelineFrame(opts: RenderFrameOptions) {
     ctx.fillRect(0, 0, width, height);
   }
 
-  // Batched deterministic film grain pattern (single path fill for fast rendering)
-  const grain = currentWin.clip.grade.grain;
-  if (grain > 0) {
+  // Batched deterministic per-clip film grain pattern (legacy fallback)
+  const grain = !bypassGrade ? currentWin.clip.grade.grain : 0;
+  if (grain > 0 && (!filmGrain || filmGrain.stock === 'off')) {
     ctx.save();
     ctx.fillStyle = `rgba(255,255,255,${(grain / 100) * 0.045})`;
     const seed = Math.floor(currentTime * 24);
@@ -423,6 +699,57 @@ export function renderTimelineFrame(opts: RenderFrameOptions) {
     }
     ctx.fill();
     ctx.restore();
+  }
+
+  // Master 16mm / 35mm organic silver-halide film grain overlay (graded side only, crisp titles above)
+  const activeBarHeight =
+    aspectRatio === '2.39:1' && width > height
+      ? Math.max(0, (height - width / 2.39) / 2)
+      : 0;
+  if (!bypassGrade && filmGrain && filmGrain.stock !== 'off' && filmGrain.intensity > 0) {
+    drawFilmGrainOverlay(ctx, width, height, currentTime, fps, filmGrain, activeBarHeight);
+  }
+
+  // PIP / Texture Blend Overlay Layer
+  if (currentWin.clip.overlay?.url && getAuxImage) {
+    const ovImg = getAuxImage(currentWin.clip.overlay.url);
+    if (ovImg && ovImg.complete && ovImg.naturalWidth > 0) {
+      const ov = currentWin.clip.overlay;
+      const ovW = (width * Math.max(8, Math.min(100, ov.scalePct ?? 35))) / 100;
+      const ovH = (ovW * ovImg.naturalHeight) / Math.max(1, ovImg.naturalWidth);
+      const ovX = (width * (ov.xPct ?? 50)) / 100;
+      const ovY = (height * (ov.yPct ?? 50)) / 100;
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, Math.min(1, ov.opacity ?? 0.9)) * envelopeAlpha;
+      ctx.globalCompositeOperation = ov.blendMode || 'source-over';
+      ctx.drawImage(ovImg, ovX - ovW / 2, ovY - ovH / 2, ovW, ovH);
+      ctx.restore();
+    }
+  }
+
+  // Scalable SVG Stickers Layer
+  if (currentWin.clip.stickers && currentWin.clip.stickers.length > 0) {
+    const minDim = Math.min(width, height);
+    for (const st of currentWin.clip.stickers) {
+      const sImg = getCachedStickerImage(st.stickerId);
+      if (!sImg) continue;
+      const baseSize = (minDim * Math.max(6, Math.min(60, st.scalePct ?? 18))) / 100;
+      const aspect = sImg.naturalWidth / Math.max(1, sImg.naturalHeight);
+      const drawW = aspect >= 1 ? baseSize : baseSize * aspect;
+      const drawH = aspect >= 1 ? baseSize / aspect : baseSize;
+      const pulseFactor = st.pulse !== false ? 1 + 0.055 * Math.sin(currentTime * 6.2) : 1;
+      const sxCenter = (width * (st.xPct ?? 50)) / 100;
+      const syCenter = (height * (st.yPct ?? 30)) / 100;
+      ctx.save();
+      ctx.globalAlpha = Math.max(0.05, Math.min(1, st.opacity ?? 1)) * envelopeAlpha;
+      ctx.translate(sxCenter, syCenter);
+      if (st.rotationDeg) {
+        ctx.rotate((st.rotationDeg * Math.PI) / 180);
+      }
+      ctx.scale(pulseFactor, pulseFactor);
+      ctx.drawImage(sImg, -drawW / 2, -drawH / 2, drawW, drawH);
+      ctx.restore();
+    }
   }
 
   // Interactive A/B Raw vs Graded Split Screen Compare (Left = Un-graded Raw, Right = Graded)

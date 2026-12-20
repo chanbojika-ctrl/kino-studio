@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AiEngineMode,
   AspectRatioMode,
   AudioTrackClip,
   BrandOverlayConfig,
@@ -11,7 +12,7 @@ import {
   ShotClip,
   SubtitleCue,
 } from '../types/cinema';
-import { LUT_PRESETS, STARTER_STILLS } from '../data/starterProject';
+import { LUT_PRESETS } from '../data/starterProject';
 import {
   KHMER_STAR_VOICES,
   findKhmerVoiceById,
@@ -37,11 +38,13 @@ import {
   Loader2,
   Maximize2,
   Megaphone,
+  MessageSquare,
   Pause,
   Play,
   RefreshCw,
   ShoppingBag,
   Sparkles,
+  Target,
   Upload,
   Volume2,
   Wand2,
@@ -54,6 +57,7 @@ export type MarketingToolId =
   | 'product_swap'
   | 'product_shoot'
   | 'product_ads'
+  | 'meta_reels_ads'
   | 'image_resizer'
   | 'reframe_video';
 
@@ -87,9 +91,30 @@ interface MarketingCampaignOutput {
   shots: GeneratedMarketingShot[];
 }
 
+interface MetaReelsAdsOutput {
+  campaignName: string;
+  metaPrimaryText: string;
+  reelsHook3s: string;
+  abTestHooks: string[];
+  igCarouselSlides: Array<{ headline: string; body: string }>;
+  messengerAutoReply: string;
+  audienceTargeting: {
+    locations: string;
+    ageRange: string;
+    interests: string[];
+    placements: string[];
+  };
+  budgetStrategy: string;
+  suggestedLut: LutPresetId;
+  modelUsed?: string;
+  shots: GeneratedMarketingShot[];
+}
+
 interface MarketingStudioViewProps {
   language: Language;
   project: FilmProject;
+  preferredAiEngine?: AiEngineMode;
+  onChangeAiEngine?: (engine: AiEngineMode) => void;
   onApplyBreakdown: (
     title: string,
     clips: ShotClip[],
@@ -168,6 +193,15 @@ const TOOL_CATALOG: ToolCatalogItem[] = [
     subtitleKm: 'បំប្លែងផលិតផលទៅជាយុទ្ធនាការលក់',
     accentGradient: 'from-emerald-500/30 via-teal-700/20 to-[#14171D]',
     icon: Megaphone,
+  },
+  {
+    id: 'meta_reels_ads',
+    titleEn: 'Meta Reels & Ads',
+    titleKm: 'Meta AI ផ្សាយ Reels',
+    subtitleEn: 'FB/IG Reels, Carousel & DM bot',
+    subtitleKm: 'អត្ថបទ FB/IG Reels & ឆ្លើយឆាត',
+    accentGradient: 'from-blue-500/40 via-sky-700/25 to-[#14171D]',
+    icon: Target,
   },
   {
     id: 'image_resizer',
@@ -289,105 +323,6 @@ const LIGHTING_PRESETS: Record<
   },
 };
 
-const XYZ_LOGO_3D_PATH = '/src/assets/images/xyz_logo_3d_1796906282854.jpg';
-const XYZ_LOGO_ORIGINAL_PATH = '/assets/aistudio/image_5f864fa5.png';
-
-const XYZ_DEFAULT_CAMPAIGN: MarketingCampaignOutput = {
-  campaignTitle: 'ក្រុមហ៊ុន XYZ · ទ្វាររបង និងទ្វារធំដែកទីប ISO 9001',
-  listingHeadline: 'ទ្វាររបង និងទ្វារធំដែកទីប ISO 9001 សុទ្ធ 100% ដោយក្រុមជាងជំនាញ XYZ',
-  listingBullets: [
-    'ធានាប្រើប្រាស់ដែកទីប ISO 9001 សុទ្ធ 100% រឹងមាំធន់យូរអង្វែង',
-    'ការបាញ់ឡាស៊ែរយ៉ាងផ្ចិតផ្ចង់ និងថ្នាំចំហុយ ស្អាតមិនហើរពណ៌ និងមិនរបក',
-    'តម្លៃសមរម្យផ្ទាល់ពីរោងចក្រ ផ្ដល់ជូនការធានាត្រឹមត្រូវ និងប្រឹក្សាឥតគិតថ្លៃ',
-  ],
-  hooks: [
-    'ចង់ឱ្យផ្ទះបងៗ មើលទៅប្រណិត និងទាក់ទាញភ្នែក តែមិនទាន់ដឹងដំឡើងស្ដាយបែបម៉េចមែនទេ?',
-    'កុំចំណាយលុយធ្វើទ្វាររបងខុស! ស្ដង់ដារដែកទីប ISO 9001 ពិត និងថ្នាំចំហុយមិនរបកពី XYZ!',
-    'ពីផ្ទះធម្មតា ក្លាយជាវីឡាប្រណិតភ្លាមៗ ជាមួយទ្វារធំកាត់ឡាស៊ែរ XYZ តម្លៃផ្ទាល់ពីរោងចក្រ!',
-  ],
-  adCopyKm: `ចង់ឱ្យផ្ទះបងៗ មើលទៅប្រណិត និងទាក់ទាញភ្នែក និងមិនដឹងដំឡើងស្ដាយបែបម៉េចមែនទេ? ទុកចិត្តលើស្នាដៃដំឡើង ទ្វាររបង និងទ្វារធំដែកទីប ISO 9001 ដោយក្រុមជាងជំនាញរបស់ក្រុមហ៊ុន XYZ!
-✅ ធានាប្រើប្រាស់ដែកទីប ISO 9001 សុទ្ធ 100%
-✅ ការបាញ់ឡាស៊ែរយ៉ាងផ្ចិតផ្ចង់ និងថ្នាំចំហុយ ស្អាតមិនហើរពណ៌និងរបក
-✅ តម្លៃសមរម្យផ្ទាល់ពីរោងចក្រ និងមានការធានាត្រឹមត្រូវ
-📩 ឆាតចូលប្រអប់សារ ឬទាក់ទងមកមេជាងផ្ទាល់តាម Telegram ដើម្បីទទួលបានការប្រឹក្សា និងតម្លៃប៉ាន់ស្មានភ្លាមៗ៖
-👉 Telegram: 012985587`,
-  adCopyEn:
-    'Upgrade your home entrance with precision-crafted ISO 9001 Steel Gates & Fences by XYZ. Laser-cut detailing, oven-baked powder coating that resists fading or peeling, direct factory pricing, and full warranty. Contact Telegram: 012985587 for instant consultation and quotation.',
-  hashtags: ['#XYZ', '#ទ្វាររបងដែកISO9001', '#ទ្វារធំប្រណិត', '#បាញ់ឡាស៊ែរថ្នាំចំហុយ', '#Telegram012985587'],
-  ctaLine: 'ទាក់ទងមេជាងផ្ទាល់តាម Telegram: 012985587',
-  suggestedLut: 'angkor_amber',
-  brandCastingBible:
-    'Real Cambodian master steel craftsmen in crisp navy-and-red XYZ workwear alongside proud modern Cambodian villa homeowners in warm golden morning sunlight.',
-  studioPrompt:
-    'Live-action 35mm architectural commercial photograph of a luxury modern Cambodian villa entrance featuring a matte charcoal laser-cut ISO 9001 steel main gate and matching perimeter fence with crisp oven-baked powder-coated finish, warm golden hour sunlight glinting off clean welded steel seams, subtle XYZ brand crest plaque, ARRI Alexa 35mm lens, photorealistic, no CGI.',
-  shots: [
-    {
-      actBeat: '01 · Scroll-Stop Hook',
-      title: '០១ · បើកឆាកសួរម្ចាស់ផ្ទះមុខវីឡា',
-      slugline: 'EXT. MODERN VILLA ENTRANCE - MORNING',
-      shotSize: 'MS',
-      lens: '35mm Anamorphic',
-      cameraMove: 'dolly_in',
-      lighting: 'Warm morning golden daylight on travertine driveway',
-      dialogue: 'ចង់ឱ្យផ្ទះបងៗ មើលទៅប្រណិត និងទាក់ទាញភ្នែក តែមិនដឹងដំឡើងស្ដាយបែបណាមែនទេ?',
-      soundCue: 'Modern acoustic bass hit + crisp steel gate glide',
-      durationSec: 4.5,
-      imagePrompt:
-        'Live-action 35mm cinema photograph, real Cambodian couple standing proudly outside a contemporary Phnom Penh villa looking toward an upgraded wide driveway, natural skin texture, warm morning light, ARRI Alexa, no CGI.',
-      videoPrompt:
-        'Live-action 35mm cinema footage, slow dolly in toward a contemporary Cambodian villa gate entrance as sunlight sweeps across clean stonework, real human subjects, natural movement.',
-    },
-    {
-      actBeat: '02 · Precision Laser & ISO 9001',
-      title: '០២ · បច្ចេកទេសបាញ់ឡាស៊ែរ និងដែក ISO 9001',
-      slugline: 'INT. XYZ STEEL FACTORY FLOOR - DAY',
-      shotSize: 'CU',
-      lens: '85mm Macro',
-      cameraMove: 'pan_right',
-      lighting: 'Crisp CNC laser sparks & overhead industrial daylight',
-      dialogue: 'ទុកចិត្តលើក្រុមហ៊ុន XYZ! ដែកទីប ISO 9001 សុទ្ធ 100% បាញ់ឡាស៊ែរផ្ចិតផ្ចង់ និងថ្នាំចំហុយស្អាតមិនរបក។',
-      soundCue: 'Precision laser hum + clean metallic chime',
-      durationSec: 5.0,
-      imagePrompt:
-        'Live-action 35mm cinema photograph, real Cambodian master technician in protective visor operating precision CNC steel laser cutter on thick ISO 9001 steel tubing, golden sparks, sharp macro metal texture, no CGI.',
-      videoPrompt:
-        'Live-action 35mm cinema footage, smooth pan across laser-cut ornamental steel panels entering an oven-baked powder coating line, crisp specular metal finish.',
-    },
-    {
-      actBeat: '03 · Luxury Villa Reveal',
-      title: '០៣ · ទ្វារធំដំឡើងរួចរាល់យ៉ាងប្រណិត',
-      slugline: 'EXT. VILLA FACADE - GOLDEN HOUR',
-      shotSize: 'WS',
-      lens: '24mm Wide',
-      cameraMove: 'dolly_out',
-      lighting: 'Warm Angkor amber sunlight rimming matte charcoal steel',
-      dialogue: 'តម្លៃសមរម្យផ្ទាល់ពីរោងចក្រ ស្អាតមិនហើរពណ៌ និងមានការធានាត្រឹមត្រូវ។',
-      soundCue: 'Uplifting warm string swell + gentle chime',
-      durationSec: 5.0,
-      imagePrompt:
-        'Live-action 35mm architectural photograph, wide shot of completed matte charcoal and gold-accented laser-cut XYZ steel main gate sliding smoothly open at a luxury Cambodian villa, warm sunset glow, no CGI.',
-      videoPrompt:
-        'Live-action 35mm cinema footage, wide tracking dolly out as the motorized XYZ steel main gate glides open revealing the landscaped villa courtyard at golden hour.',
-    },
-    {
-      actBeat: '04 · Direct Telegram CTA',
-      title: '០៤ · ទំនាក់ទំនងមេជាង Telegram 012985587',
-      slugline: 'EXT. FINISHED GATE CLOSE-UP - DUSK',
-      shotSize: 'MCU',
-      lens: '50mm Prime',
-      cameraMove: 'static',
-      lighting: 'Architectural warm gate pillar uplights',
-      dialogue: 'ឆាតចូលប្រអប់សារ ឬទាក់ទងមេជាងផ្ទាល់តាម Telegram 012985587 ដើម្បីទទួលតម្លៃប៉ាន់ស្មានភ្លាមៗ!',
-      soundCue: 'Crisp notification chime + confident final chord',
-      durationSec: 4.5,
-      imagePrompt:
-        'Live-action 35mm cinema photograph, smiling Cambodian chief steel engineer in clean XYZ uniform standing beside the finished luxury steel gate holding a tablet for instant quotation, warm evening porch lights, no CGI.',
-      videoPrompt:
-        'Live-action 35mm cinema footage, steady medium close-up of the XYZ chief craftsman smiling confidently beside the newly installed laser-cut gate at twilight.',
-    },
-  ],
-};
-
 function loadImageElement(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new Image();
@@ -440,6 +375,8 @@ function downloadBlob(blob: Blob, filename: string) {
 export const MarketingStudioView: React.FC<MarketingStudioViewProps> = ({
   language,
   project,
+  preferredAiEngine = 'auto',
+  onChangeAiEngine,
   onApplyBreakdown,
   onAddShot,
   onUpdateClip,
@@ -449,26 +386,26 @@ export const MarketingStudioView: React.FC<MarketingStudioViewProps> = ({
 }) => {
   const isKm = language === 'km';
   const [activeTool, setActiveTool] = useState<MarketingToolId>('listing_images');
+  const [localAiEngine, setLocalAiEngine] = useState<AiEngineMode>(preferredAiEngine);
+  const activeAiEngine = onChangeAiEngine ? preferredAiEngine : localAiEngine;
+  const handleSelectAiEngine = (next: AiEngineMode) => {
+    setLocalAiEngine(next);
+    onChangeAiEngine?.(next);
+  };
 
-  // Shared product & campaign inputs (pre-loaded with XYZ Steel Gate campaign)
-  const [productName, setProductName] = useState(
-    'ក្រុមហ៊ុន XYZ · ទ្វាររបង និងទ្វារធំដែកទីប ISO 9001'
-  );
-  const [offerOrPrice, setOfferOrPrice] = useState('តម្លៃរោងចក្រ · Telegram: 012985587');
-  const [targetAudience, setTargetAudience] = useState(
-    'ម្ចាស់ផ្ទះ វីឡា បុរី និងម្ចាស់គម្រោងសាងសង់'
-  );
+  // Shared product & campaign inputs
+  const [productName, setProductName] = useState('');
+  const [offerOrPrice, setOfferOrPrice] = useState('');
+  const [targetAudience, setTargetAudience] = useState('');
   const [platform, setPlatform] = useState('TikTok / Facebook Reels');
   const [targetAspect, setTargetAspect] = useState<AspectRatioMode>('9:16');
-  const [tone, setTone] = useState('ប្រណិត ជឿជាក់ ទាក់ទាញភ្នែក');
+  const [tone, setTone] = useState('');
   const [durationSec, setDurationSec] = useState(20);
-  const [sourceDescription, setSourceDescription] = useState(
-    'ធានាប្រើប្រាស់ដែកទីប ISO 9001 សុទ្ធ 100%, ការបាញ់ឡាស៊ែរយ៉ាងផ្ចិតផ្ចង់ និងថ្នាំចំហុយ ស្អាតមិនហើរពណ៌និងរបក, តម្លៃសមរម្យផ្ទាល់ពីរោងចក្រ និងមានការធានាត្រឹមត្រូវ។ Telegram: 012985587'
-  );
+  const [sourceDescription, setSourceDescription] = useState('');
 
   // Brand Logo 3D Cutout + Watermark state
-  const [brandLogoUrl, setBrandLogoUrl] = useState<string>(XYZ_LOGO_3D_PATH);
-  const [showBrandLogo, setShowBrandLogo] = useState<boolean>(true);
+  const [brandLogoUrl, setBrandLogoUrl] = useState<string>('');
+  const [showBrandLogo, setShowBrandLogo] = useState<boolean>(false);
   const [logoBgMode, setLogoBgMode] = useState<LogoBgRemovalMode>('flood_auto');
   const [logoBgThreshold, setLogoBgThreshold] = useState<number>(42);
   const [logoEnable3D, setLogoEnable3D] = useState<boolean>(true);
@@ -478,7 +415,7 @@ export const MarketingStudioView: React.FC<MarketingStudioViewProps> = ({
   const [processedLogoDataUrl, setProcessedLogoDataUrl] = useState<string>('');
 
   // Product image state
-  const [productImgUrl, setProductImgUrl] = useState<string>(STARTER_STILLS[0].url);
+  const [productImgUrl, setProductImgUrl] = useState<string>('');
   const [productImgBase64, setProductImgBase64] = useState<string>('');
   const [productImgMime, setProductImgMime] = useState<string>('image/jpeg');
 
@@ -491,7 +428,7 @@ export const MarketingStudioView: React.FC<MarketingStudioViewProps> = ({
   const [shadowDepth, setShadowDepth] = useState(58);
 
   // Swap scene state
-  const [swapSceneUrl, setSwapSceneUrl] = useState<string>(STARTER_STILLS[1].url);
+  const [swapSceneUrl, setSwapSceneUrl] = useState<string>('');
   const [swapPosX, setSwapPosX] = useState(52);
   const [swapPosY, setSwapPosY] = useState(60);
 
@@ -523,9 +460,9 @@ export const MarketingStudioView: React.FC<MarketingStudioViewProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
-  const [campaignResult, setCampaignResult] = useState<MarketingCampaignOutput | null>(
-    XYZ_DEFAULT_CAMPAIGN
-  );
+  const [campaignResult, setCampaignResult] = useState<MarketingCampaignOutput | null>(null);
+  const [metaReelsResult, setMetaReelsResult] = useState<MetaReelsAdsOutput | null>(null);
+  const [lastModelUsed, setLastModelUsed] = useState<string | null>(null);
 
   // Canvas & media refs
   const studioCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -579,29 +516,11 @@ export const MarketingStudioView: React.FC<MarketingStudioViewProps> = ({
       const { dataUrl } = await fileToBase64(file);
       setBrandLogoUrl(dataUrl);
       setShowBrandLogo(true);
-      setStatusMessage(isKm ? 'បានផ្ទុកឡូហ្គោក្រុមហ៊ុនរួចរាល់!' : 'Brand logo loaded.');
+      setStatusMessage(isKm ? 'បានផ្ទុកឡូហ្គោរួចរាល់!' : 'Brand logo loaded.');
     } catch {
       setError(isKm ? 'មិនអាចអានឡូហ្គោបានទេ។' : 'Could not load brand logo.');
     }
     e.target.value = '';
-  };
-
-  const handleApplyXyzPreset = () => {
-    setProductName('ក្រុមហ៊ុន XYZ · ទ្វាររបង និងទ្វារធំដែកទីប ISO 9001');
-    setOfferOrPrice('តម្លៃរោងចក្រ · Telegram: 012985587');
-    setTargetAudience('ម្ចាស់ផ្ទះ វីឡា បុរី និងម្ចាស់គម្រោងសាងសង់');
-    setTone('ប្រណិត ជឿជាក់ ទាក់ទាញភ្នែក');
-    setSourceDescription(
-      'ធានាប្រើប្រាស់ដែកទីប ISO 9001 សុទ្ធ 100%, ការបាញ់ឡាស៊ែរយ៉ាងផ្ចិតផ្ចង់ និងថ្នាំចំហុយ ស្អាតមិនហើរពណ៌និងរបក, តម្លៃសមរម្យផ្ទាល់ពីរោងចក្រ និងមានការធានាត្រឹមត្រូវ។ Telegram: 012985587'
-    );
-    setBrandLogoUrl(XYZ_LOGO_3D_PATH);
-    setLogoBgMode('flood_auto');
-    setLogoEnable3D(true);
-    setShowBrandLogo(true);
-    setCampaignResult(XYZ_DEFAULT_CAMPAIGN);
-    setStatusMessage(
-      isKm ? 'បានផ្ទុកគំរូយុទ្ធនាការ ក្រុមហ៊ុន XYZ និងឡូហ្គោ 3D កាត់ផ្ទៃក្រោយរួចរាល់!' : 'Loaded XYZ ISO 9001 campaign & 3D transparent logo.'
-    );
   };
 
   // Process logo transparently (remove background + add 3D depth) whenever logo or parameters change
@@ -671,7 +590,7 @@ export const MarketingStudioView: React.FC<MarketingStudioViewProps> = ({
     const logoCanvas = processedLogoCanvasRef.current;
     if (!logoCanvas) return;
     const blob = await canvasToBlob(logoCanvas, 'image/png');
-    downloadBlob(blob, `XYZ_3D_Logo_Transparent_${Date.now()}.png`);
+    downloadBlob(blob, `Brand_3D_Logo_Transparent_${Date.now()}.png`);
     setStatusMessage(
       isKm
         ? 'បានទាញយកឡូហ្គោ 3D កាត់ផ្ទៃក្រោយ (Transparent PNG) រួចរាល់!'
@@ -755,8 +674,9 @@ export const MarketingStudioView: React.FC<MarketingStudioViewProps> = ({
         ctx.fillStyle = radial;
         ctx.fillRect(0, 0, w, h);
 
-        try {
-          const img = await loadImageElement(productImgUrl);
+        if (productImgUrl) {
+          try {
+            const img = await loadImageElement(productImgUrl);
           if (cancelled) return;
           const maxBoxW = w * (productScale / 100);
           const maxBoxH = h * (productScale / 100) * 0.85;
@@ -789,8 +709,9 @@ export const MarketingStudioView: React.FC<MarketingStudioViewProps> = ({
           ctx.clip();
           ctx.drawImage(img, dx, dy, drawW, drawH);
           ctx.restore();
-        } catch {
-          // Graceful fallback frame
+          } catch {
+            // Graceful fallback frame
+          }
         }
 
         if (showPriceBadge && (productName.trim() || offerOrPrice.trim())) {
@@ -839,8 +760,9 @@ export const MarketingStudioView: React.FC<MarketingStudioViewProps> = ({
         ctx.fillStyle = 'rgba(0,0,0,0.28)';
         ctx.fillRect(0, h * 0.7, w, h * 0.3);
 
-        try {
-          const img = await loadImageElement(productImgUrl);
+        if (productImgUrl) {
+          try {
+            const img = await loadImageElement(productImgUrl);
           if (cancelled) return;
           const maxBox = w * (productScale / 100);
           const imgRatio = img.width / Math.max(1, img.height);
@@ -869,34 +791,40 @@ export const MarketingStudioView: React.FC<MarketingStudioViewProps> = ({
           ctx.fillStyle = preset.tint;
           ctx.fillRect(dx, dy, drawW, drawH);
           ctx.restore();
-        } catch {
-          // Ignore broken URL
+          } catch {
+            // Ignore broken URL
+          }
         }
       } else if (activeTool === 'product_swap') {
         ctx.fillStyle = '#0E1014';
         ctx.fillRect(0, 0, w, h);
 
-        try {
-          const scene = await loadImageElement(swapSceneUrl);
-          if (cancelled) return;
-          const sRatio = scene.width / Math.max(1, scene.height);
-          const cRatio = w / h;
-          let sw = w;
-          let sh = h;
-          let sx = 0;
-          let sy = 0;
-          if (sRatio > cRatio) {
-            sw = h * sRatio;
-            sx = (w - sw) / 2;
-          } else {
-            sh = w / sRatio;
-            sy = (h - sh) / 2;
+        if (swapSceneUrl) {
+          try {
+            const scene = await loadImageElement(swapSceneUrl);
+            if (cancelled) return;
+            const sRatio = scene.width / Math.max(1, scene.height);
+            const cRatio = w / h;
+            let sw = w;
+            let sh = h;
+            let sx = 0;
+            let sy = 0;
+            if (sRatio > cRatio) {
+              sw = h * sRatio;
+              sx = (w - sw) / 2;
+            } else {
+              sh = w / sRatio;
+              sy = (h - sh) / 2;
+            }
+            ctx.drawImage(scene, sx, sy, sw, sh);
+          } catch {
+            // Ignore
           }
-          ctx.drawImage(scene, sx, sy, sw, sh);
-        } catch {
-          // Ignore
         }
 
+        if (!productImgUrl) {
+          return;
+        }
         try {
           const prod = await loadImageElement(productImgUrl);
           if (cancelled) return;
@@ -1026,7 +954,10 @@ export const MarketingStudioView: React.FC<MarketingStudioViewProps> = ({
 
   // Update Image Resizer thumbnails automatically
   useEffect(() => {
-    if (activeTool !== 'image_resizer') return;
+    if (activeTool !== 'image_resizer' || !productImgUrl) {
+      if (activeTool === 'image_resizer') setResizedPreviews({});
+      return;
+    }
     let cancelled = false;
     loadImageElement(productImgUrl)
       .then((img) => {
@@ -1217,6 +1148,7 @@ export const MarketingStudioView: React.FC<MarketingStudioViewProps> = ({
 
   // Download single or all Image Resizer PNGs at full pixel resolution
   const handleDownloadResizedPreset = async (preset: (typeof RESIZE_PRESETS)[number]) => {
+    if (!productImgUrl) return;
     try {
       const img = await loadImageElement(productImgUrl);
       const off = document.createElement('canvas');
@@ -1252,6 +1184,7 @@ export const MarketingStudioView: React.FC<MarketingStudioViewProps> = ({
   };
 
   const handleAddResizedPresetToTimeline = async (preset: (typeof RESIZE_PRESETS)[number]) => {
+    if (!productImgUrl) return;
     try {
       const img = await loadImageElement(productImgUrl);
       const dataUrl = renderResizedDataUrl(img, preset.w, preset.h);
@@ -1342,6 +1275,20 @@ export const MarketingStudioView: React.FC<MarketingStudioViewProps> = ({
 
   const syncBrandOverlayToProject = useCallback(async () => {
     if (!onUpdateBrandOverlay) return;
+    if (!brandLogoUrl) {
+      onUpdateBrandOverlay({
+        enabled: false,
+        logoUrl: '',
+        bgMode: logoBgMode,
+        threshold: logoBgThreshold,
+        enable3D: logoEnable3D,
+        depth3D: logoDepth3D,
+        position: logoPosition,
+        sizePct: Math.min(34, Math.max(12, Math.round(logoSizePct * 0.85))),
+        opacity: 0.98,
+      });
+      return;
+    }
     let persistedLogoUrl = brandLogoUrl;
     if (brandLogoUrl.startsWith('data:')) {
       try {
@@ -1517,12 +1464,67 @@ export const MarketingStudioView: React.FC<MarketingStudioViewProps> = ({
     onGoToTimeline();
   };
 
-  // Generate AI Marketing Campaign via /api/marketing/generate (gemini-4-hydrogen)
+  // Generate AI Marketing Campaign via /api/marketing/generate or /api/meta-ai/reels-ads
   const handleGenerateMarketingAI = async () => {
     setError(null);
     setStatusMessage(null);
+    if (!productName.trim() && !sourceDescription.trim()) {
+      setError(
+        isKm
+          ? 'សូមបញ្ចូលឈ្មោះផលិតផល ឬព័ត៌មានលម្អិតជាមុនសិន។'
+          : 'Please enter a product name or campaign notes first.'
+      );
+      return;
+    }
     setLoading(true);
     try {
+      if (activeTool === 'meta_reels_ads') {
+        const resp = await fetch('/api/meta-ai/reels-ads', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            productName: productName.trim(),
+            offerOrPrice: offerOrPrice.trim(),
+            targetAudience: targetAudience.trim(),
+            aspectRatio: targetAspect,
+            tone,
+            sourceDescription: sourceDescription.trim(),
+            productImageBase64: productImgBase64 || undefined,
+            productImageMime: productImgBase64 ? productImgMime : undefined,
+            language,
+            aiEngine: activeAiEngine,
+          }),
+        });
+        const data = (await resp.json()) as MetaReelsAdsOutput & { error?: string };
+        if (!resp.ok) {
+          throw new Error(data.error || 'Failed to generate Meta Reels & Ads launch kit.');
+        }
+        setMetaReelsResult(data);
+        setLastModelUsed(data.modelUsed || null);
+        if (Array.isArray(data.shots) && data.shots.length > 0) {
+          setCampaignResult((prev) => ({
+            campaignTitle: data.campaignName || prev?.campaignTitle || productName,
+            listingHeadline: data.reelsHook3s || prev?.listingHeadline || productName,
+            listingBullets: prev?.listingBullets || [],
+            hooks: data.abTestHooks || prev?.hooks || [],
+            adCopyKm: data.metaPrimaryText || prev?.adCopyKm || '',
+            adCopyEn: prev?.adCopyEn || '',
+            hashtags: prev?.hashtags || [],
+            ctaLine: offerOrPrice || prev?.ctaLine || '',
+            suggestedLut: data.suggestedLut || 'angkor_amber',
+            brandCastingBible: prev?.brandCastingBible || '',
+            studioPrompt: prev?.studioPrompt || '',
+            shots: data.shots,
+          }));
+        }
+        setStatusMessage(
+          isKm
+            ? `បានបង្កើតឈុតផ្សាយ Meta Reels & FB Ads រួចរាល់ (${data.modelUsed || 'AI'})!`
+            : `Meta Reels & Ads kit generated (${data.modelUsed || 'AI'}).`
+        );
+        return;
+      }
+
       const resp = await fetch('/api/marketing/generate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1541,15 +1543,19 @@ export const MarketingStudioView: React.FC<MarketingStudioViewProps> = ({
           productImageBase64: productImgBase64 || undefined,
           productImageMime: productImgBase64 ? productImgMime : undefined,
           language,
+          aiEngine: activeAiEngine,
         }),
       });
-      const data = await resp.json();
+      const data = (await resp.json()) as MarketingCampaignOutput & { modelUsed?: string; error?: string };
       if (!resp.ok) {
         throw new Error(data.error || 'Failed to generate marketing campaign.');
       }
-      setCampaignResult(data as MarketingCampaignOutput);
+      setCampaignResult(data);
+      setLastModelUsed(data.modelUsed || null);
       setStatusMessage(
-        isKm ? 'បានបង្កើតខ្លឹមសារទីផ្សារ និងប្លង់ថតរួចរាល់!' : 'Marketing campaign generated.'
+        isKm
+          ? `បានបង្កើតខ្លឹមសារទីផ្សារ និងប្លង់ថតរួចរាល់ (${data.modelUsed || 'AI'})!`
+          : `Marketing campaign generated (${data.modelUsed || 'AI'}).`
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Marketing generation failed');
@@ -1578,8 +1584,7 @@ export const MarketingStudioView: React.FC<MarketingStudioViewProps> = ({
         const blob = await res.blob();
         persistentMediaUrl = await saveBlobToMediaStore(blob);
       } catch {
-        // Fallback to starter frame if conversion fails
-        persistentMediaUrl = STARTER_STILLS[0].url;
+        persistentMediaUrl = '';
       }
     }
 
@@ -1588,10 +1593,7 @@ export const MarketingStudioView: React.FC<MarketingStudioViewProps> = ({
       title: s.title || `Ad Shot ${idx + 1}`,
       slugline: s.slugline || s.actBeat || `BEAT ${idx + 1}`,
       mediaType: 'image',
-      mediaUrl:
-        idx === 2 || idx === campaignResult.shots.length - 1
-          ? persistentMediaUrl
-          : STARTER_STILLS[idx % STARTER_STILLS.length].url,
+      mediaUrl: persistentMediaUrl,
       durationSec: Math.min(8, Math.max(2.5, Number(s.durationSec) || 4)),
       trimStartSec: 0,
       fitMode: 'cover',
@@ -1706,29 +1708,15 @@ export const MarketingStudioView: React.FC<MarketingStudioViewProps> = ({
                 : 'Build marketplace product visuals, short drama ads, viral video recreations, multi-ratio image exports, and reframed social cuts.'}
             </p>
           </div>
-          <div className="flex items-center gap-2.5 flex-wrap">
-            <button
-              type="button"
-              onClick={handleApplyXyzPreset}
-              className="px-3 py-1.5 rounded-lg bg-[#161922] hover:bg-[#1E222E] border border-amber-400/35 text-xs font-medium text-amber-200 inline-flex items-center gap-2 whitespace-nowrap shrink-0"
-            >
-              <img
-                src={processedLogoDataUrl || XYZ_LOGO_3D_PATH}
-                alt="XYZ 3D"
-                className="w-7 h-4 object-contain"
-              />
-              {isKm ? 'គំរូ XYZ 3D (ទ្វារដែក ISO 9001)' : 'XYZ 3D Steel Gate Preset'}
-            </button>
-            <div className="flex items-center gap-2 text-xs text-zinc-400 font-mono tabular-nums">
-              <span>{TOOL_CATALOG.length} Tools</span>
-              <span aria-hidden="true">·</span>
-              <span>{selectedToolMeta.titleEn}</span>
-            </div>
+          <div className="flex items-center gap-2 text-xs text-zinc-400 font-mono tabular-nums">
+            <span>{TOOL_CATALOG.length} Tools</span>
+            <span aria-hidden="true">·</span>
+            <span>{selectedToolMeta.titleEn}</span>
           </div>
         </div>
 
-        {/* 8-Tool Marketing Assets Strip */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-8 gap-2.5">
+        {/* 9-Tool Marketing Assets Strip */}
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-9 gap-2.5">
           {TOOL_CATALOG.map((tool) => {
             const Icon = tool.icon;
             const isSelected = activeTool === tool.id;
@@ -1837,11 +1825,15 @@ export const MarketingStudioView: React.FC<MarketingStudioViewProps> = ({
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2.5 min-w-0">
                   <div className="w-14 h-10 rounded border border-white/15 bg-[radial-gradient(#2c313d_1px,transparent_1px)] [background-size:7px_7px] bg-[#161920] flex items-center justify-center p-1 shrink-0 overflow-hidden">
-                    <img
-                      src={processedLogoDataUrl || brandLogoUrl}
-                      alt="3D Transparent Logo"
-                      className="max-w-full max-h-full object-contain"
-                    />
+                    {processedLogoDataUrl || brandLogoUrl ? (
+                      <img
+                        src={processedLogoDataUrl || brandLogoUrl}
+                        alt="3D Transparent Logo"
+                        className="max-w-full max-h-full object-contain"
+                      />
+                    ) : (
+                      <ImageIcon className="w-4 h-4 text-zinc-600" />
+                    )}
                   </div>
                   <div className="min-w-0">
                     <div className="text-xs font-semibold text-zinc-100 truncate">
@@ -1850,42 +1842,23 @@ export const MarketingStudioView: React.FC<MarketingStudioViewProps> = ({
                     <div className="flex items-center gap-1.5 mt-1 flex-wrap">
                       <button
                         type="button"
-                        onClick={() => {
-                          setBrandLogoUrl(XYZ_LOGO_3D_PATH);
-                          setLogoEnable3D(true);
-                          setLogoBgMode('flood_auto');
-                          setShowBrandLogo(true);
-                        }}
-                        className={`px-1.5 py-0.5 rounded text-[10px] font-medium border whitespace-nowrap ${
-                          brandLogoUrl === XYZ_LOGO_3D_PATH
-                            ? 'bg-amber-400/20 border-amber-400/50 text-amber-200'
-                            : 'bg-white/5 border-white/10 text-zinc-400 hover:text-zinc-200'
-                        }`}
-                      >
-                        3D XYZ
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setBrandLogoUrl(XYZ_LOGO_ORIGINAL_PATH);
-                          setLogoBgMode('flood_auto');
-                          setShowBrandLogo(true);
-                        }}
-                        className={`px-1.5 py-0.5 rounded text-[10px] font-medium border whitespace-nowrap ${
-                          brandLogoUrl === XYZ_LOGO_ORIGINAL_PATH
-                            ? 'bg-amber-400/20 border-amber-400/50 text-amber-200'
-                            : 'bg-white/5 border-white/10 text-zinc-400 hover:text-zinc-200'
-                        }`}
-                      >
-                        {isKm ? 'ដើម' : 'Original'}
-                      </button>
-                      <button
-                        type="button"
                         onClick={() => logoFileInputRef.current?.click()}
-                        className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-white/5 border border-white/10 text-amber-300 hover:border-amber-400/40 whitespace-nowrap"
+                        className="px-2 py-0.5 rounded text-[10px] font-medium bg-white/5 border border-white/10 text-amber-300 hover:border-amber-400/40 whitespace-nowrap"
                       >
-                        {isKm ? '+ ផ្ទុកថ្មី' : '+ Upload'}
+                        {isKm ? '+ ផ្ទុកឡូហ្គោ' : '+ Upload Logo'}
                       </button>
+                      {brandLogoUrl && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setBrandLogoUrl('');
+                            setShowBrandLogo(false);
+                          }}
+                          className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-white/5 border border-white/10 text-zinc-400 hover:text-rose-300 whitespace-nowrap"
+                        >
+                          {isKm ? 'លុប' : 'Clear'}
+                        </button>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -2026,12 +1999,18 @@ export const MarketingStudioView: React.FC<MarketingStudioViewProps> = ({
                   </button>
                 </div>
                 <div className="flex items-center gap-3 p-2 rounded-lg bg-[#0D0F14] border border-white/8">
-                  <img
-                    src={productImgUrl}
-                    alt={productName || 'Product'}
-                    referrerPolicy="no-referrer"
-                    className="w-14 h-14 rounded-md object-cover border border-white/10 shrink-0"
-                  />
+                  {productImgUrl ? (
+                    <img
+                      src={productImgUrl}
+                      alt={productName || 'Product'}
+                      referrerPolicy="no-referrer"
+                      className="w-14 h-14 rounded-md object-cover border border-white/10 shrink-0"
+                    />
+                  ) : (
+                    <div className="w-14 h-14 rounded-md border border-dashed border-white/15 bg-[#151820] flex items-center justify-center shrink-0">
+                      <Upload className="w-4 h-4 text-zinc-500" />
+                    </div>
+                  )}
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="text-xs text-zinc-200 truncate">
                       {productImgBase64
@@ -2039,26 +2018,11 @@ export const MarketingStudioView: React.FC<MarketingStudioViewProps> = ({
                           ? 'រូបភាពផ្ទាល់ខ្លួន (AI នឹងវិភាគរូបនេះ)'
                           : 'Custom image uploaded (AI vision ready)'
                         : isKm
-                          ? 'រូបភាពគំរូ KinoFlow'
-                          : 'Starter sample image'}
+                          ? 'មិនទាន់មានរូបភាពទេ — សូមផ្ទុកឡើង'
+                          : 'No image yet — upload your photo'}
                     </div>
-                    <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-                      {STARTER_STILLS.slice(0, 4).map((still) => (
-                        <button
-                          key={still.id}
-                          type="button"
-                          onClick={() => {
-                            setProductImgUrl(still.url);
-                            setProductImgBase64('');
-                          }}
-                          className={`w-6 h-6 rounded overflow-hidden border shrink-0 ${
-                            productImgUrl === still.url ? 'border-amber-400' : 'border-white/15 opacity-70 hover:opacity-100'
-                          }`}
-                          title={still.titleEn}
-                        >
-                          <img src={still.url} alt="" className="w-full h-full object-cover" />
-                        </button>
-                      ))}
+                    <div className="text-[11px] text-zinc-500">
+                      {isKm ? 'គាំទ្រ PNG, JPG, WebP' : 'Supports PNG, JPG, WebP'}
                     </div>
                   </div>
                 </div>
@@ -2286,20 +2250,20 @@ export const MarketingStudioView: React.FC<MarketingStudioViewProps> = ({
                     {isKm ? '+ ផ្ទុកឈុតឆាក' : '+ Upload Scene'}
                   </button>
                 </div>
-                <div className="grid grid-cols-4 gap-1.5">
-                  {STARTER_STILLS.slice(0, 4).map((still) => (
-                    <button
-                      key={still.id}
-                      type="button"
-                      onClick={() => setSwapSceneUrl(still.url)}
-                      className={`h-12 rounded-md overflow-hidden border ${
-                        swapSceneUrl === still.url ? 'border-amber-400' : 'border-white/10 opacity-75'
-                      }`}
-                    >
-                      <img src={still.url} alt={still.titleEn} className="w-full h-full object-cover" />
-                    </button>
-                  ))}
-                </div>
+                {swapSceneUrl ? (
+                  <div className="relative h-20 rounded-md overflow-hidden border border-white/10">
+                    <img src={swapSceneUrl} alt="Scene background" className="w-full h-full object-cover" />
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => sceneFileInputRef.current?.click()}
+                    className="w-full h-14 rounded-md border border-dashed border-white/15 bg-[#0D0F14] hover:border-amber-400/50 text-[11px] text-zinc-400 hover:text-zinc-200 flex items-center justify-center gap-1.5 transition-colors"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>{isKm ? 'ផ្ទុកឈុតឆាកផ្ទៃក្រោយផ្ទាល់ខ្លួន' : 'Upload background scene'}</span>
+                  </button>
+                )}
                 <div className="grid grid-cols-3 gap-2">
                   <label className="text-[11px] text-zinc-400 space-y-1">
                     <span className="flex justify-between tabular-nums">
@@ -2351,6 +2315,7 @@ export const MarketingStudioView: React.FC<MarketingStudioViewProps> = ({
             {(activeTool === 'short_drama_ad' ||
               activeTool === 'video_recreator' ||
               activeTool === 'product_ads' ||
+              activeTool === 'meta_reels_ads' ||
               activeTool === 'product_swap' ||
               activeTool === 'product_shoot' ||
               activeTool === 'listing_images') && (
@@ -2364,6 +2329,7 @@ export const MarketingStudioView: React.FC<MarketingStudioViewProps> = ({
                       type="text"
                       value={targetAudience}
                       onChange={(e) => setTargetAudience(e.target.value)}
+                      placeholder={isKm ? 'ឧ. អតិថិជនអនឡាញ យុវវ័យ...' : 'e.g. Young professionals, online shoppers'}
                       className="w-full bg-[#0D0F14] border border-white/12 rounded-lg px-2.5 py-2 text-xs text-zinc-100 focus:outline-none focus:border-amber-400"
                     />
                   </div>
@@ -2377,6 +2343,7 @@ export const MarketingStudioView: React.FC<MarketingStudioViewProps> = ({
                       className="w-full bg-[#0D0F14] border border-white/12 rounded-lg px-2.5 py-2 text-xs text-zinc-100 focus:outline-none focus:border-amber-400"
                     >
                       <option value="TikTok / Facebook Reels">TikTok / FB Reels</option>
+                      <option value="Meta Reels / Instagram Ads">Meta Reels / IG Ads</option>
                       <option value="YouTube Shorts">YouTube Shorts</option>
                       <option value="Shopee / Marketplace">Marketplace / Store</option>
                       <option value="Cinema Commercial">Cinema Commercial</option>
@@ -2386,7 +2353,8 @@ export const MarketingStudioView: React.FC<MarketingStudioViewProps> = ({
 
                 {(activeTool === 'short_drama_ad' ||
                   activeTool === 'video_recreator' ||
-                  activeTool === 'product_ads') && (
+                  activeTool === 'product_ads' ||
+                  activeTool === 'meta_reels_ads') && (
                   <div className="grid grid-cols-2 gap-3">
                     <div className="space-y-1">
                       <label className="text-xs text-zinc-400">
@@ -2396,6 +2364,7 @@ export const MarketingStudioView: React.FC<MarketingStudioViewProps> = ({
                         type="text"
                         value={tone}
                         onChange={(e) => setTone(e.target.value)}
+                        placeholder={isKm ? 'ឧ. កក់ក្ដៅ ប្រណិត ទាក់ទាញ...' : 'e.g. Bold, Luxury, Warm'}
                         className="w-full bg-[#0D0F14] border border-white/12 rounded-lg px-2.5 py-2 text-xs text-zinc-100 focus:outline-none focus:border-amber-400"
                       />
                     </div>
@@ -2443,6 +2412,36 @@ export const MarketingStudioView: React.FC<MarketingStudioViewProps> = ({
                   />
                 </div>
 
+                {/* AI Engine Switcher (Smart Auto / Meta AI Llama 4 / Gemini 4) */}
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[11px] text-zinc-400">
+                    <span>{isKm ? 'ម៉ាស៊ីន AI' : 'AI Reasoning Engine'}</span>
+                    {lastModelUsed && <span className="font-mono text-zinc-500">{lastModelUsed}</span>}
+                  </div>
+                  <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-[#0D0F14] border border-white/10">
+                    {(
+                      [
+                        { id: 'auto', labelKm: 'ស្វ័យប្រវត្តិ', labelEn: 'Smart Auto' },
+                        { id: 'meta_llama', labelKm: 'Meta Llama 4', labelEn: 'Meta Llama 4' },
+                        { id: 'gemini', labelKm: 'Gemini 4', labelEn: 'Gemini 4' },
+                      ] as const
+                    ).map((eng) => (
+                      <button
+                        key={eng.id}
+                        type="button"
+                        onClick={() => handleSelectAiEngine(eng.id)}
+                        className={`py-1.5 px-2 text-[11px] rounded-md transition-colors whitespace-nowrap ${
+                          activeAiEngine === eng.id
+                            ? 'bg-amber-400 text-zinc-950 font-semibold'
+                            : 'text-zinc-400 hover:text-zinc-200'
+                        }`}
+                      >
+                        {isKm ? eng.labelKm : eng.labelEn}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
                 <button
                   type="button"
                   disabled={loading}
@@ -2454,9 +2453,13 @@ export const MarketingStudioView: React.FC<MarketingStudioViewProps> = ({
                     ? isKm
                       ? 'កំពុងបង្កើតខ្លឹមសារទីផ្សារ...'
                       : 'Generating Marketing Kit...'
-                    : isKm
-                      ? 'បង្កើតខ្លឹមសារ និងប្លង់ទីផ្សារ AI'
-                      : 'Generate AI Marketing Kit'}
+                    : activeTool === 'meta_reels_ads'
+                      ? isKm
+                        ? 'បង្កើតឈុត Meta Reels & FB Ads ដោយ AI'
+                        : 'Generate Meta Reels & FB Ads Kit'
+                      : isKm
+                        ? 'បង្កើតខ្លឹមសារ និងប្លង់ទីផ្សារ AI'
+                        : 'Generate AI Marketing Kit'}
                 </button>
               </div>
             )}
@@ -2866,6 +2869,109 @@ export const MarketingStudioView: React.FC<MarketingStudioViewProps> = ({
                     className="max-h-[440px] w-auto max-w-full rounded-lg border border-white/12 shadow-2xl"
                   />
                 </div>
+              </div>
+            )}
+
+            {/* Meta AI Reels, Carousel & Messenger Auto-Reply Launch Panel */}
+            {activeTool === 'meta_reels_ads' && metaReelsResult && (
+              <div className="rounded-xl border border-sky-400/25 bg-[#12141A] p-5 space-y-5">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/8 pb-4">
+                  <div>
+                    <h3 className="text-base font-semibold text-zinc-100 flex items-center gap-2">
+                      <Target className="w-4 h-4 text-sky-400" />
+                      <span>{metaReelsResult.campaignName}</span>
+                    </h3>
+                    <p className="text-xs text-zinc-400 mt-0.5">
+                      {metaReelsResult.reelsHook3s}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleCopyText('meta-primary', metaReelsResult.metaPrimaryText)}
+                    className="px-3 py-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/35 text-sky-200 text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                  >
+                    {copiedKey === 'meta-primary' ? (
+                      <Check className="w-3.5 h-3.5 text-emerald-400" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5" />
+                    )}
+                    {isKm ? 'ចម្លងផុស FB / IG Reels' : 'Copy FB / IG Reels Post'}
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className="p-3.5 rounded-lg bg-[#0D0F14] border border-white/8 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-semibold text-sky-300">
+                        {isKm ? 'ខ្លឹមសារផុស Facebook & Instagram Reels' : 'Meta Primary Post Text'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleCopyText('meta-copy-2', metaReelsResult.metaPrimaryText)}
+                        className="text-xs text-zinc-400 hover:text-sky-300 inline-flex items-center gap-1"
+                      >
+                        {copiedKey === 'meta-copy-2' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                        {isKm ? 'ចម្លង' : 'Copy'}
+                      </button>
+                    </div>
+                    <p className="text-xs text-zinc-200 whitespace-pre-wrap leading-relaxed">
+                      {metaReelsResult.metaPrimaryText}
+                    </p>
+                  </div>
+
+                  <div className="p-3.5 rounded-lg bg-[#0D0F14] border border-white/8 space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-semibold text-emerald-300 inline-flex items-center gap-1.5">
+                        <MessageSquare className="w-3.5 h-3.5" />
+                        {isKm ? 'សារឆ្លើយឆាត Messenger / Telegram ស្វ័យប្រវត្តិ' : 'Messenger & Telegram Auto-Reply'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleCopyText('meta-dm', metaReelsResult.messengerAutoReply)}
+                        className="text-xs text-zinc-400 hover:text-emerald-300 inline-flex items-center gap-1"
+                      >
+                        {copiedKey === 'meta-dm' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                        {isKm ? 'ចម្លង' : 'Copy'}
+                      </button>
+                    </div>
+                    <p className="text-xs text-zinc-300 whitespace-pre-wrap leading-relaxed">
+                      {metaReelsResult.messengerAutoReply}
+                    </p>
+                    <div className="pt-2 border-t border-white/8 text-[11px] text-zinc-400 space-y-1">
+                      <div>
+                        <span className="text-zinc-200 font-medium">
+                          {isKm ? 'គោលដៅអតិថិជន (Meta Targeting): ' : 'Audience Targeting: '}
+                        </span>
+                        {metaReelsResult.audienceTargeting.locations} · {metaReelsResult.audienceTargeting.ageRange}
+                      </div>
+                      <div className="text-zinc-400">
+                        {(metaReelsResult.audienceTargeting.interests || []).join(' · ')}
+                      </div>
+                      <div className="text-amber-300/90 pt-0.5">
+                        {metaReelsResult.budgetStrategy}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {Array.isArray(metaReelsResult.igCarouselSlides) && metaReelsResult.igCarouselSlides.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="text-xs font-semibold text-zinc-200">
+                      {isKm ? 'សន្លឹករូបភាព Carousel ៤ ផ្ទាំង (FB / IG)' : '4-Card Facebook & Instagram Carousel'}
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+                      {metaReelsResult.igCarouselSlides.map((slide, sIdx) => (
+                        <div
+                          key={sIdx}
+                          className="p-3 rounded-lg bg-[#0D0F14] border border-white/8 space-y-1.5"
+                        >
+                          <div className="text-xs font-semibold text-amber-300">{slide.headline}</div>
+                          <div className="text-[11px] text-zinc-300 leading-relaxed">{slide.body}</div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 

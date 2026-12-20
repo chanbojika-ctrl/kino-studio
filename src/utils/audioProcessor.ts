@@ -1,7 +1,7 @@
 /**
  * Encodes a mono/stereo AudioBuffer to a 16-bit PCM WAV Blob.
  */
-function encodeAudioBufferToWavBlob(buffer: AudioBuffer): Blob {
+export function encodeAudioBufferToWavBlob(buffer: AudioBuffer): Blob {
   const numChannels = Math.min(2, buffer.numberOfChannels);
   const sampleRate = buffer.sampleRate;
   const length = buffer.length;
@@ -116,6 +116,100 @@ export async function shapeVoiceAudioDataUrl(
     const dur = await measureAudioDuration(audioDataUrl);
     return { audioDataUrl, durationSec: dur };
   }
+}
+
+/**
+ * Studio Voice Enhance DSP: High-pass rumble removal (85 Hz), vocal warmth boost (220 Hz),
+ * crisp speech presence (2.8 kHz), de-ess smoothing (6.5 kHz), broadcast compression, and peak normalization.
+ */
+export async function enhanceVoiceAudioBlob(
+  resolvedUrl: string
+): Promise<{ wavBlob: Blob; durationSec: number }> {
+  const resp = await fetch(resolvedUrl);
+  const arrBuf = await resp.arrayBuffer();
+  const AudioCtx =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+  const tempCtx = new AudioCtx();
+  const decoded = await tempCtx.decodeAudioData(arrBuf);
+  await tempCtx.close().catch(() => {});
+
+  const offline = new OfflineAudioContext(
+    decoded.numberOfChannels,
+    decoded.length,
+    decoded.sampleRate
+  );
+
+  const src = offline.createBufferSource();
+  src.buffer = decoded;
+
+  const highpass = offline.createBiquadFilter();
+  highpass.type = 'highpass';
+  highpass.frequency.value = 85;
+  highpass.Q.value = 0.75;
+
+  const warmth = offline.createBiquadFilter();
+  warmth.type = 'peaking';
+  warmth.frequency.value = 210;
+  warmth.Q.value = 1.0;
+  warmth.gain.value = 2.4;
+
+  const presence = offline.createBiquadFilter();
+  presence.type = 'peaking';
+  presence.frequency.value = 2850;
+  presence.Q.value = 1.1;
+  presence.gain.value = 4.2;
+
+  const deEss = offline.createBiquadFilter();
+  deEss.type = 'peaking';
+  deEss.frequency.value = 6500;
+  deEss.Q.value = 2.0;
+  deEss.gain.value = -2.2;
+
+  const compressor = offline.createDynamicsCompressor();
+  compressor.threshold.value = -20;
+  compressor.knee.value = 18;
+  compressor.ratio.value = 3.5;
+  compressor.attack.value = 0.006;
+  compressor.release.value = 0.14;
+
+  const makeup = offline.createGain();
+  makeup.gain.value = 1.35;
+
+  src.connect(highpass);
+  highpass.connect(warmth);
+  warmth.connect(presence);
+  presence.connect(deEss);
+  deEss.connect(compressor);
+  compressor.connect(makeup);
+  makeup.connect(offline.destination);
+  src.start(0);
+
+  const rendered = await offline.startRendering();
+
+  // Peak normalize safely to -1 dB (0.89)
+  let maxPeak = 0;
+  for (let c = 0; c < rendered.numberOfChannels; c++) {
+    const ch = rendered.getChannelData(c);
+    for (let i = 0; i < ch.length; i++) {
+      const abs = Math.abs(ch[i]);
+      if (abs > maxPeak) maxPeak = abs;
+    }
+  }
+  if (maxPeak > 0.01 && maxPeak < 0.88) {
+    const normFactor = Math.min(2.4, 0.89 / maxPeak);
+    for (let c = 0; c < rendered.numberOfChannels; c++) {
+      const ch = rendered.getChannelData(c);
+      for (let i = 0; i < ch.length; i++) {
+        ch[i] = Math.max(-0.98, Math.min(0.98, ch[i] * normFactor));
+      }
+    }
+  }
+
+  return {
+    wavBlob: encodeAudioBufferToWavBlob(rendered),
+    durationSec: Math.max(0.8, Number(rendered.duration.toFixed(2))),
+  };
 }
 
 export async function measureAudioDuration(url: string): Promise<number> {

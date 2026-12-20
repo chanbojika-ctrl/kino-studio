@@ -1,6 +1,7 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Send, Loader2, MessageSquare, Sparkles, Check } from 'lucide-react';
 import {
+  AiEngineMode,
   DirectorMessage,
   FilmProject,
   FlowCreditState,
@@ -28,6 +29,7 @@ interface DirectorAgentViewProps {
   onAddMessage: (msg: DirectorMessage) => void;
   onIncrementAgentCount: () => void;
   onApplyCutPolish: (analysis: CutAnalysis) => void;
+  onChangeAiEngine?: (engine: AiEngineMode) => void;
 }
 
 export const DirectorAgentView: React.FC<DirectorAgentViewProps> = ({
@@ -38,6 +40,7 @@ export const DirectorAgentView: React.FC<DirectorAgentViewProps> = ({
   onAddMessage,
   onIncrementAgentCount,
   onApplyCutPolish,
+  onChangeAiEngine,
 }) => {
   const t = TRANSLATIONS[language];
   const [input, setInput] = useState('');
@@ -46,17 +49,35 @@ export const DirectorAgentView: React.FC<DirectorAgentViewProps> = ({
   const [cutAnalysis, setCutAnalysis] = useState<CutAnalysis | null>(null);
   const [appliedPolish, setAppliedPolish] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [hasMetaKey, setHasMetaKey] = useState<boolean | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+
+  const activeEngine: AiEngineMode = credits.preferredAiEngine ?? 'auto';
+
+  useEffect(() => {
+    let cancelled = false;
+    void fetch('/api/health')
+      .then((r) => r.json())
+      .then((data: { hasMetaAiKey?: boolean }) => {
+        if (!cancelled) setHasMetaKey(Boolean(data.hasMetaAiKey));
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const quickPrompts =
     language === 'km'
       ? [
           'សូមណែនាំប្លង់កាមេរ៉ា និងពន្លឺបែប Anamorphic សម្រាប់ឈុតភ្លៀងរាត្រី',
+          'សរសេរ Hook ៣ វិនាទីដំបូង និងអត្ថបទ Meta Facebook Reels ឱ្យទាក់ទាញលក់ដាច់ខ្លាំង',
           'តើខ្ញុំគួររៀបចំចង្វាក់កាត់ត (Pacing) យ៉ាងណាដើម្បីបង្កើនភាពរំភើប?',
           'សរសេរការអត្ថាធិប្បាយជាភាសាខ្មែរសម្រាប់ឈុតបើកឆាកប្រាសាទ',
         ]
       : [
           'Suggest anamorphic lens & lighting ratios for our nocturnal rain scene',
+          'Write a 3-second scroll-stop hook and Meta Reels campaign angle for our active cut',
           'How can I tighten the editing pacing across these 6 shots?',
           'Write a poetic opening voiceover narration for Scene 1',
         ];
@@ -130,6 +151,7 @@ ${project.clips
           messages: payloadMessages,
           projectContext: projectSummary,
           language,
+          aiEngine: activeEngine,
         }),
       });
       const data = await resp.json();
@@ -143,6 +165,7 @@ ${project.clips
         role: 'assistant',
         text: data.reply || 'No response received.',
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        modelUsed: data.modelUsed,
       });
 
       setTimeout(() => {
@@ -168,15 +191,42 @@ ${project.clips
             </h1>
             <p className="text-sm text-zinc-400 mt-1">{t.agentSub}</p>
           </div>
-          <div className="flex items-center gap-3 shrink-0">
-            <span className="text-xs font-mono-tc text-zinc-400">
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            {onChangeAiEngine && (
+              <div className="flex items-center gap-1 p-1 bg-[#14171F] border border-white/10 rounded-md">
+                {(
+                  [
+                    { id: 'auto', label: 'Auto' },
+                    { id: 'meta_llama', label: 'Meta Llama 4' },
+                    { id: 'gemini', label: 'Gemini 4' },
+                  ] as const
+                ).map((eng) => (
+                  <button
+                    key={eng.id}
+                    type="button"
+                    onClick={() => {
+                      setError(null);
+                      onChangeAiEngine(eng.id);
+                    }}
+                    className={`px-2.5 py-1 text-[11px] rounded transition-colors whitespace-nowrap shrink-0 ${
+                      activeEngine === eng.id
+                        ? 'bg-amber-400 text-zinc-950 font-semibold'
+                        : 'text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    {eng.label}
+                  </button>
+                ))}
+              </div>
+            )}
+            <span className="text-xs font-mono-tc text-zinc-400 tabular-nums">
               0 Flow credits · {credits.agentMessagesToday} / {credits.agentDailyLimit}
             </span>
             <button
               type="button"
               onClick={handleAnalyzeCut}
               disabled={analyzingCut}
-              className="px-3.5 py-2 bg-[#1A1E28] hover:bg-zinc-800 border border-amber-400/40 rounded-md text-xs font-medium text-amber-200 flex items-center gap-1.5 transition-colors whitespace-nowrap"
+              className="px-3.5 py-2 bg-[#1A1E28] hover:bg-zinc-800 border border-amber-400/40 rounded-md text-xs font-medium text-amber-200 flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
             >
               {analyzingCut ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -258,7 +308,12 @@ ${project.clips
                 className={`flex flex-col ${m.role === 'user' ? 'items-end' : 'items-start'}`}
               >
                 <div className="text-[11px] font-mono-tc text-zinc-500 mb-1">
-                  {m.role === 'user' ? 'Filmmaker' : 'Director Agent'} · {m.timestamp}
+                  {m.role === 'user'
+                    ? 'Filmmaker'
+                    : m.modelUsed
+                    ? `Director Agent · ${m.modelUsed}`
+                    : 'Director Agent'}{' '}
+                  · {m.timestamp}
                 </div>
                 <div
                   className={`max-w-[82%] rounded-lg px-4 py-3 text-sm leading-relaxed whitespace-pre-wrap ${
@@ -279,6 +334,25 @@ ${project.clips
             </div>
           )}
         </div>
+
+        {activeEngine === 'meta_llama' && hasMetaKey === false && !error && (
+          <div className="px-3 py-2 rounded-md bg-amber-500/10 border border-amber-400/25 text-xs text-amber-200 flex items-center justify-between gap-3 shrink-0">
+            <span>
+              {language === 'km'
+                ? 'មិនទាន់មាន META_AI_API_KEY ទេ — ប្រព័ន្ធនឹងប្រើ Gemini 4 ដោយស្វ័យប្រវត្តិ។'
+                : 'META_AI_API_KEY is not set — automatically routing requests to Gemini 4.'}
+            </span>
+            {onChangeAiEngine && (
+              <button
+                type="button"
+                onClick={() => onChangeAiEngine('auto')}
+                className="text-amber-300 hover:text-amber-100 underline underline-offset-2 whitespace-nowrap shrink-0"
+              >
+                {language === 'km' ? 'ប្ដូរទៅ Auto' : 'Switch to Auto'}
+              </button>
+            )}
+          </div>
+        )}
 
         {error && (
           <div className="p-3 rounded-md bg-red-950/60 border border-red-500/30 text-xs text-red-200 shrink-0">

@@ -1,272 +1,186 @@
 import { ColorGrade, FilmProject, LutPresetId } from '../types/cinema';
 
-export const LUT_PRESETS: Record<
-  LutPresetId,
-  {
-    name: string;
-    nameKm: string;
-    grade: Omit<ColorGrade, 'lut'>;
-  }
-> = {
+export type LutCategory = 'all' | 'cinema' | 'film' | 'portrait' | 'mono' | 'mood';
+
+export interface LutPresetMeta {
+  name: string;
+  nameKm: string;
+  category: Exclude<LutCategory, 'all'>;
+  swatch: string;
+  grade: Omit<ColorGrade, 'lut'>;
+}
+
+export const LUT_CATEGORIES: Array<{ id: LutCategory; labelEn: string; labelKm: string }> = [
+  { id: 'all', labelEn: 'All', labelKm: 'ទាំងអស់' },
+  { id: 'cinema', labelEn: 'Cinema', labelKm: 'ភាពយន្ត' },
+  { id: 'film', labelEn: 'Film', labelKm: 'ហ្វីល' },
+  { id: 'portrait', labelEn: 'Portrait', labelKm: 'ស្បែក/មនុស្ស' },
+  { id: 'mono', labelEn: 'B&W', labelKm: 'ស-ខ្មៅ' },
+  { id: 'mood', labelEn: 'Mood', labelKm: 'បរិយាកាស' },
+];
+
+export const LUT_PRESETS: Record<LutPresetId, LutPresetMeta> = {
   rec709: {
-    name: 'Standard Rec.709',
+    name: 'Rec.709 Natural',
     nameKm: 'ធម្មជាតិ Rec.709',
-    grade: { exposure: 0, contrast: 100, saturation: 100, temperature: 0, vignette: 12, grain: 8 },
+    category: 'cinema',
+    swatch: 'linear-gradient(135deg, #2b3440 0%, #64748b 50%, #cbd5e1 100%)',
+    grade: { exposure: 0, contrast: 100, saturation: 100, temperature: 0, tint: 0, shadows: 0, vignette: 12, grain: 8, halation: 0, blur: 0 },
   },
   angkor_amber: {
     name: 'Angkor Amber',
     nameKm: 'ពន្លឺមាសអង្គរ',
-    grade: { exposure: 4, contrast: 112, saturation: 108, temperature: 16, vignette: 28, grain: 14 },
-  },
-  noir_mono: {
-    name: 'Noir Monochrome',
-    nameKm: 'ស-ខ្មៅ Noir',
-    grade: { exposure: -2, contrast: 128, saturation: 0, temperature: -4, vignette: 42, grain: 26 },
+    category: 'cinema',
+    swatch: 'linear-gradient(135deg, #2c1810 0%, #b45309 55%, #fcd34d 100%)',
+    grade: { exposure: 4, contrast: 112, saturation: 108, temperature: 16, tint: 4, shadows: -6, vignette: 28, grain: 14, halation: 14, blur: 0 },
   },
   teal_orange: {
-    name: 'Anamorphic Teal & Gold',
+    name: 'Teal & Gold',
     nameKm: 'ខៀវជ្រៅ និងមាស',
-    grade: { exposure: 2, contrast: 116, saturation: 112, temperature: 8, vignette: 24, grain: 12 },
+    category: 'cinema',
+    swatch: 'linear-gradient(135deg, #0f3d4c 0%, #1e6070 48%, #d97706 100%)',
+    grade: { exposure: 2, contrast: 116, saturation: 112, temperature: 8, tint: -6, shadows: -10, vignette: 24, grain: 12, halation: 8, blur: 0 },
+  },
+  dune_spice: {
+    name: 'Dune Desert',
+    nameKm: 'វាលខ្សាច់ Dune',
+    category: 'cinema',
+    swatch: 'linear-gradient(135deg, #3c2214 0%, #a8642d 52%, #e6bc82 100%)',
+    grade: { exposure: 2, contrast: 114, saturation: 82, temperature: 22, tint: 6, shadows: -12, vignette: 30, grain: 18, halation: 12, blur: 0 },
   },
   kodak_2383: {
     name: 'Kodak 2383 Print',
     nameKm: 'ហ្វីល Kodak 2383',
-    grade: { exposure: 0, contrast: 118, saturation: 96, temperature: 10, vignette: 22, grain: 20 },
+    category: 'film',
+    swatch: 'linear-gradient(135deg, #1b2838 0%, #785a3a 55%, #f0c27b 100%)',
+    grade: { exposure: 0, contrast: 118, saturation: 96, temperature: 10, tint: -2, shadows: -8, vignette: 22, grain: 20, halation: 12, blur: 0 },
+  },
+  fujifilm_eterna: {
+    name: 'Fuji Eterna Soft',
+    nameKm: 'ហ្វីល Fuji Eterna',
+    category: 'film',
+    swatch: 'linear-gradient(135deg, #1f3338 0%, #4d7c74 55%, #c7d6c3 100%)',
+    grade: { exposure: 3, contrast: 94, saturation: 88, temperature: -4, tint: -8, shadows: 14, vignette: 16, grain: 16, halation: 6, blur: 0 },
+  },
+  cinestill_800t: {
+    name: 'CineStill 800T',
+    nameKm: 'ហ្វីល CineStill 800T',
+    category: 'film',
+    swatch: 'linear-gradient(135deg, #0b1c2c 0%, #2b5c6e 48%, #d95c48 100%)',
+    grade: { exposure: -2, contrast: 118, saturation: 106, temperature: -16, tint: -8, shadows: 6, vignette: 28, grain: 22, halation: 32, blur: 0 },
+  },
+  velvia_vivid: {
+    name: 'Velvia Vivid',
+    nameKm: 'ពណ៌រស់ Velvia',
+    category: 'film',
+    swatch: 'linear-gradient(135deg, #143642 0%, #0f8b8d 45%, #ec9a29 100%)',
+    grade: { exposure: 2, contrast: 124, saturation: 136, temperature: 4, tint: 4, shadows: -14, vignette: 18, grain: 10, halation: 6, blur: 0 },
+  },
+  vintage_fade: {
+    name: 'Faded 70s',
+    nameKm: 'ហ្វីលចាស់ 70s',
+    category: 'film',
+    swatch: 'linear-gradient(135deg, #40322c 0%, #9b7f62 55%, #d9cba8 100%)',
+    grade: { exposure: 5, contrast: 86, saturation: 76, temperature: 18, tint: 5, shadows: 24, vignette: 32, grain: 28, halation: 16, blur: 0.5 },
+  },
+  portra_warm: {
+    name: 'Portra Golden',
+    nameKm: 'ពន្លឺស្បែក Portra',
+    category: 'portrait',
+    swatch: 'linear-gradient(135deg, #5c4033 0%, #c88d6b 55%, #fde2c4 100%)',
+    grade: { exposure: 6, contrast: 96, saturation: 104, temperature: 12, tint: 6, shadows: 12, vignette: 14, grain: 15, halation: 10, blur: 0 },
+  },
+  clean_studio: {
+    name: 'Studio Clean',
+    nameKm: 'ពណ៌ស្អាត Studio',
+    category: 'portrait',
+    swatch: 'linear-gradient(135deg, #334155 0%, #94a3b8 55%, #f8fafc 100%)',
+    grade: { exposure: 8, contrast: 102, saturation: 98, temperature: 2, tint: 2, shadows: 16, vignette: 6, grain: 0, halation: 0, blur: 0 },
+  },
+  noir_mono: {
+    name: 'Noir Monochrome',
+    nameKm: 'ស-ខ្មៅ Noir',
+    category: 'mono',
+    swatch: 'linear-gradient(135deg, #09090b 0%, #3f3f46 52%, #e4e4e7 100%)',
+    grade: { exposure: -2, contrast: 128, saturation: 0, temperature: -4, tint: 0, shadows: -18, vignette: 42, grain: 26, halation: 0, blur: 0 },
+  },
+  silver_classic: {
+    name: 'Silver Classic',
+    nameKm: 'ស-ខ្មៅក្លាស៊ិក',
+    category: 'mono',
+    swatch: 'linear-gradient(135deg, #18181b 0%, #71717a 52%, #f4f4f5 100%)',
+    grade: { exposure: 3, contrast: 108, saturation: 0, temperature: 0, tint: 0, shadows: 10, vignette: 20, grain: 18, halation: 0, blur: 0 },
   },
   bleach_bypass: {
     name: 'Bleach Bypass',
-    nameKm: 'កម្រិតផ្ទុយខ្ពស់ Bleach',
-    grade: { exposure: -4, contrast: 136, saturation: 62, temperature: -8, vignette: 34, grain: 24 },
+    nameKm: 'កម្រិតផ្ទុយខ្ពស់',
+    category: 'mood',
+    swatch: 'linear-gradient(135deg, #111827 0%, #4b5563 52%, #9ca3af 100%)',
+    grade: { exposure: -4, contrast: 136, saturation: 62, temperature: -8, tint: -4, shadows: -16, vignette: 34, grain: 24, halation: 0, blur: 0 },
+  },
+  neon_night: {
+    name: 'Cyber Night',
+    nameKm: 'រាត្រី Neon',
+    category: 'mood',
+    swatch: 'linear-gradient(135deg, #0c1445 0%, #2563eb 48%, #c026d3 100%)',
+    grade: { exposure: -4, contrast: 124, saturation: 132, temperature: -20, tint: 18, shadows: -10, vignette: 36, grain: 16, halation: 22, blur: 0 },
+  },
+  nordic_slate: {
+    name: 'Nordic Slate',
+    nameKm: 'ខៀវទឹកកក Nordic',
+    category: 'mood',
+    swatch: 'linear-gradient(135deg, #1e293b 0%, #475569 52%, #cbd5e1 100%)',
+    grade: { exposure: 0, contrast: 106, saturation: 74, temperature: -18, tint: -4, shadows: 14, vignette: 22, grain: 12, halation: 0, blur: 0 },
+  },
+  emerald_forest: {
+    name: 'Emerald Noir',
+    nameKm: 'បៃតងជ្រៅ Emerald',
+    category: 'mood',
+    swatch: 'linear-gradient(135deg, #06281e 0%, #0f6b4b 52%, #8ec7a8 100%)',
+    grade: { exposure: -2, contrast: 118, saturation: 90, temperature: -6, tint: -18, shadows: -16, vignette: 32, grain: 16, halation: 6, blur: 0 },
+  },
+  dream_glow: {
+    name: 'Warm Dream',
+    nameKm: 'ពន្លឺស្រទន់ Dream',
+    category: 'mood',
+    swatch: 'linear-gradient(135deg, #4a2545 0%, #b4656f 52%, #fbd1a2 100%)',
+    grade: { exposure: 8, contrast: 92, saturation: 110, temperature: 14, tint: 10, shadows: 18, vignette: 18, grain: 10, halation: 34, blur: 1.5 },
   },
 };
 
-export const STARTER_STILLS = [
-  {
-    id: 'still-1',
-    title: '01 · ប្រាសាទអាថ៌កំបាំងពេលព្រលឹម',
-    titleEn: '01 · Ancient Sanctuary Dawn',
-    url: '/src/assets/images/scene_establishing_sanctuary_1796829282628.jpg',
-    lens: '24mm Anamorphic',
-    shotSize: 'EWS',
-  },
-  {
-    id: 'still-2',
-    title: '02 · ច្រកផ្លូវភ្លៀងរាត្រី',
-    titleEn: '02 · Nocturnal Rain Alley',
-    url: '/src/assets/images/scene_nocturnal_rain_street_1796829283297.jpg',
-    lens: '35mm f/1.4',
-    shotSize: 'WS',
-  },
-  {
-    id: 'still-3',
-    title: '03 · អ្នកដឹកនាំមើលតាមកញ្ចក់ភ្លៀង',
-    titleEn: '03 · Filmmaker at Rain Window',
-    url: '/src/assets/images/scene_protagonist_window_1796829283030.jpg',
-    lens: '50mm Prime',
-    shotSize: 'MCU',
-  },
-  {
-    id: 'still-4',
-    title: '04 · បន្ទប់រក្សាហ្វីលបុរាណ',
-    titleEn: '04 · Brutalist Film Archive',
-    url: '/src/assets/images/scene_archive_lightshafts_1796829284106.jpg',
-    lens: '35mm Master Prime',
-    shotSize: 'WS',
-  },
-  {
-    id: 'still-5',
-    title: '05 · ឆ្នេរថ្ម និងរលកសមុទ្រ',
-    titleEn: '05 · Basalt Coastal Cliffs',
-    url: '/src/assets/images/scene_coastal_cliffs_dusk_1796829283390.jpg',
-    lens: '21mm Aerial',
-    shotSize: 'EWS',
-  },
-  {
-    id: 'still-6',
-    title: '06 · សសរថ្មឯកោលើវាលអំបិល',
-    titleEn: '06 · Monolith on the Horizon',
-    url: '/src/assets/images/scene_monolith_horizon_1796829283788.jpg',
-    lens: '65mm Panavision',
-    shotSize: 'EWS',
-  },
-];
+/**
+ * Smoothly blends a LUT preset with neutral Rec.709 according to intensity (0..100%).
+ */
+export function blendLutGrade(lutId: LutPresetId, intensityPct: number): ColorGrade {
+  const clamped = Math.max(0, Math.min(100, Math.round(intensityPct)));
+  const t = clamped / 100;
+  const target = LUT_PRESETS[lutId].grade;
+  const lerp = (neutral: number, val: number) => neutral + (val - neutral) * t;
+
+  return {
+    lut: lutId,
+    exposure: Math.round(lerp(0, target.exposure)),
+    contrast: Math.round(lerp(100, target.contrast)),
+    saturation: Math.round(lerp(100, target.saturation)),
+    temperature: Math.round(lerp(0, target.temperature)),
+    tint: Math.round(lerp(0, target.tint ?? 0)),
+    shadows: Math.round(lerp(0, target.shadows ?? 0)),
+    vignette: Math.round(lerp(0, target.vignette)),
+    grain: Math.round(lerp(0, target.grain)),
+    halation: Math.round(lerp(0, target.halation ?? 0)),
+    blur: Math.round(lerp(0, target.blur ?? 0) * 10) / 10,
+    filterIntensity: clamped,
+  };
+}
 
 export const DEFAULT_PROJECT: FilmProject = {
-  id: 'kinoflow-demo-01',
-  title: 'ស្រមោលនៃពេលវេលា · Echoes of Stone',
+  id: 'kinoflow-project-01',
+  title: 'គម្រោងថ្មី · Untitled Film',
   director: 'Director Cut',
   fps: 24,
-  aspectRatio: '2.39:1',
-  clips: [
-    {
-      id: 'clip-1',
-      title: '០១ · ប្លង់បើកឆាកប្រាសាទ',
-      slugline: 'EXT. ANCIENT SANCTUARY - DAWN',
-      mediaType: 'image',
-      mediaUrl: '/src/assets/images/scene_establishing_sanctuary_1796829282628.jpg',
-      durationSec: 5.5,
-      trimStartSec: 0,
-      shotSize: 'EWS',
-      lens: '24mm Anamorphic',
-      cameraMove: 'dolly_in',
-      motionIntensity: 65,
-      transitionIn: 'dip_black',
-      transitionDurationSec: 0.9,
-      lighting: 'Volumetric amber sunbeams piercing morning jungle mist',
-      dialogue: 'នៅពេលព្រលឹមរះឡើង ថ្មបុរាណនៅតែចងចាំរឿងរ៉ាវទាំងអស់។',
-      titleOverlay: 'ECHOES OF STONE',
-      titlePosition: 'center',
-      visualPrompt:
-        'Atmospheric wide establishing cinema shot of an ancient misty stone sanctuary at twilight, volumetric warm amber light beams cutting through morning jungle mist, 24mm anamorphic lens.',
-      grade: { lut: 'angkor_amber', ...LUT_PRESETS.angkor_amber.grade },
-    },
-    {
-      id: 'clip-2',
-      title: '០២ · ច្រកផ្លូវភ្លៀងរាត្រី',
-      slugline: 'EXT. OLD QUARTER ALLEY - NIGHT (RAIN)',
-      mediaType: 'image',
-      mediaUrl: '/src/assets/images/scene_nocturnal_rain_street_1796829283297.jpg',
-      durationSec: 5.0,
-      trimStartSec: 0,
-      shotSize: 'WS',
-      lens: '35mm f/1.4',
-      cameraMove: 'pan_right',
-      motionIntensity: 55,
-      transitionIn: 'crossfade',
-      transitionDurationSec: 0.7,
-      lighting: 'Warm tungsten lanterns reflecting on wet cobblestones',
-      dialogue: 'កណ្ដាលរាត្រីភ្លៀងធ្លាក់ ដានជើងមួយកំពុងស្វែងរកហ្វីលដែលបាត់បង់។',
-      titleOverlay: '',
-      titlePosition: 'none',
-      visualPrompt:
-        'Rain-slicked nocturnal urban alleyway in Southeast Asia, warm tungsten lanterns reflecting on wet dark cobblestones, shallow depth of field, anamorphic bokeh.',
-      grade: { lut: 'teal_orange', ...LUT_PRESETS.teal_orange.grade },
-    },
-    {
-      id: 'clip-3',
-      title: '០៣ · អ្នកដឹកនាំក្បែរបង្អួច',
-      slugline: 'INT. EDITING ROOM - BLUE HOUR',
-      mediaType: 'image',
-      mediaUrl: '/src/assets/images/scene_protagonist_window_1796829283030.jpg',
-      durationSec: 5.0,
-      trimStartSec: 0,
-      shotSize: 'MCU',
-      lens: '50mm Prime',
-      cameraMove: 'dolly_in',
-      motionIntensity: 48,
-      transitionIn: 'crossfade',
-      transitionDurationSec: 0.6,
-      lighting: 'Warm tungsten key light balanced against cool twilight window rim',
-      dialogue: 'គ្រប់រូបភាពគឺជាការចងចាំដែលមិនព្រមរលាយ។',
-      titleOverlay: 'SCENE III · THE MEMORY REEL',
-      titlePosition: 'lower_third',
-      visualPrompt:
-        'Dramatic medium close-up of a filmmaker looking through a rain-streaked glass window at blue hour, warm tungsten key light and cool twilight rim light, 50mm prime.',
-      grade: { lut: 'kodak_2383', ...LUT_PRESETS.kodak_2383.grade },
-    },
-    {
-      id: 'clip-4',
-      title: '០៤ · បន្ទប់រក្សាហ្វីល',
-      slugline: 'INT. CONCRETE ARCHIVE - LATE AFTERNOON',
-      mediaType: 'image',
-      mediaUrl: '/src/assets/images/scene_archive_lightshafts_1796829284106.jpg',
-      durationSec: 5.0,
-      trimStartSec: 0,
-      shotSize: 'WS',
-      lens: '35mm Master Prime',
-      cameraMove: 'pan_left',
-      motionIntensity: 52,
-      transitionIn: 'wipe_left',
-      transitionDurationSec: 0.7,
-      lighting: 'Hard late afternoon shafts cutting across brutalist concrete',
-      dialogue: 'នៅលើតុឈើចាស់ ដុំហ្វីល ៣៥ មីលីម៉ែត្ររង់ចាំពន្លឺសាជាថ្មី។',
-      titleOverlay: '',
-      titlePosition: 'none',
-      visualPrompt:
-        'Minimalist brutalist architectural film archive studio with tall concrete columns and crisp shafts of late afternoon sunlight across brass film reels.',
-      grade: { lut: 'kodak_2383', ...LUT_PRESETS.kodak_2383.grade },
-    },
-    {
-      id: 'clip-5',
-      title: '០៥ · ជ្រលងថ្មឆ្នេរសមុទ្រ',
-      slugline: 'EXT. BASALT CLIFFS - DUSK',
-      mediaType: 'image',
-      mediaUrl: '/src/assets/images/scene_coastal_cliffs_dusk_1796829283390.jpg',
-      durationSec: 4.5,
-      trimStartSec: 0,
-      shotSize: 'EWS',
-      lens: '21mm Aerial',
-      cameraMove: 'dolly_out',
-      motionIntensity: 60,
-      transitionIn: 'crossfade',
-      transitionDurationSec: 0.7,
-      lighting: 'Distant warm horizon glow against dark slate ocean swells',
-      dialogue: '',
-      titleOverlay: '',
-      titlePosition: 'none',
-      visualPrompt:
-        'Dramatic low-altitude aerial cinema shot over dark slate ocean swells breaking against basalt sea cliffs at dusk, natural chiaroscuro.',
-      grade: { lut: 'bleach_bypass', ...LUT_PRESETS.bleach_bypass.grade },
-    },
-    {
-      id: 'clip-6',
-      title: '០៦ · សសរថ្មលើវាលទំនាប',
-      slugline: 'EXT. SALT FLATS - TWILIGHT',
-      mediaType: 'image',
-      mediaUrl: '/src/assets/images/scene_monolith_horizon_1796829283788.jpg',
-      durationSec: 6.0,
-      trimStartSec: 0,
-      shotSize: 'EWS',
-      lens: '65mm Panavision',
-      cameraMove: 'dolly_in',
-      motionIntensity: 70,
-      transitionIn: 'dip_black',
-      transitionDurationSec: 0.8,
-      lighting: 'Dusty amber twilight sky framing monumental basalt silhouette',
-      dialogue: 'ទីបំផុត មានតែពន្លឺ និងភាពស្ងៀមស្ងាត់ប៉ុណ្ណោះដែលនៅគង់វង្ស។',
-      titleOverlay: 'DIRECTED IN KINOFLOW',
-      titlePosition: 'center',
-      visualPrompt:
-        'Epic sci-fi cinema wide shot of a lone figure standing before a monumental weathered stone monolith on an open salt flat under a dusty amber twilight sky.',
-      grade: { lut: 'angkor_amber', ...LUT_PRESETS.angkor_amber.grade },
-    },
-  ],
-  audioClips: [
-    {
-      id: 'audio-score-1',
-      track: 'A2',
-      title: 'ភ្លេងបរិយាកាស · Ancient Horizon Drone',
-      sourceType: 'synth',
-      synthMood: 'ancient_drone',
-      startTimeSec: 0,
-      durationSec: 31.0,
-      volume: 0.55,
-    },
-  ],
-  subtitles: [
-    {
-      id: 'sub-1',
-      startTimeSec: 0.6,
-      endTimeSec: 5.0,
-      text: 'នៅពេលព្រលឹមរះឡើង ថ្មបុរាណនៅតែចងចាំរឿងរ៉ាវទាំងអស់។',
-    },
-    {
-      id: 'sub-2',
-      startTimeSec: 6.0,
-      endTimeSec: 10.2,
-      text: 'កណ្ដាលរាត្រីភ្លៀងធ្លាក់ ដានជើងមួយកំពុងស្វែងរកហ្វីលដែលបាត់បង់។',
-    },
-    {
-      id: 'sub-3',
-      startTimeSec: 11.0,
-      endTimeSec: 15.2,
-      text: 'គ្រប់រូបភាពគឺជាការចងចាំដែលមិនព្រមរលាយ។',
-    },
-    {
-      id: 'sub-4',
-      startTimeSec: 25.5,
-      endTimeSec: 30.5,
-      text: 'ទីបំផុត មានតែពន្លឺ និងភាពស្ងៀមស្ងាត់ប៉ុណ្ណោះដែលនៅគង់វង្ស។',
-    },
-  ],
+  aspectRatio: '16:9',
+  clips: [],
+  audioClips: [],
+  subtitles: [],
+  markers: [],
 };

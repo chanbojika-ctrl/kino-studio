@@ -5,6 +5,7 @@ export const TRANSLATIONS: Record<
   {
     brand: string;
     navTimeline: string;
+    navReels: string;
     navScreenplay: string;
     navStoryboard: string;
     navMarketing: string;
@@ -60,6 +61,7 @@ export const TRANSLATIONS: Record<
   km: {
     brand: 'KinoFlow Studio',
     navTimeline: 'ស្ទូឌីយោ',
+    navReels: 'Reels 9:16',
     navScreenplay: 'សាច់រឿង',
     navStoryboard: 'ផ្ទាំងរូបភាព',
     navMarketing: 'ទីផ្សារ',
@@ -79,7 +81,7 @@ export const TRANSLATIONS: Record<
     duplicateShot: 'ចម្លងឈុត',
     deleteShot: 'លុបឈុត',
     addShot: 'បន្ថែមឈុត',
-    resetProject: 'ស្ដារគម្រោងដើម',
+    resetProject: 'សម្អាត Timeline',
     safeGuides: 'បន្ទាត់ស៊ុមកាមេរ៉ា',
     play: 'ចាក់',
     pause: 'ផ្អាក',
@@ -114,6 +116,7 @@ export const TRANSLATIONS: Record<
   en: {
     brand: 'KinoFlow Studio',
     navTimeline: 'Timeline',
+    navReels: 'Reels',
     navScreenplay: 'Screenplay',
     navStoryboard: 'Storyboard',
     navMarketing: 'Marketing',
@@ -133,7 +136,7 @@ export const TRANSLATIONS: Record<
     duplicateShot: 'Duplicate',
     deleteShot: 'Delete',
     addShot: 'Add Shot',
-    resetProject: 'Reset Demo',
+    resetProject: 'Clear Timeline',
     safeGuides: 'Frame Guides',
     play: 'Play',
     pause: 'Pause',

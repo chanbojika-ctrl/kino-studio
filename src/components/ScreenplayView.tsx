@@ -15,8 +15,13 @@ import {
   Volume2,
   Mic,
   Users,
+  Layers,
+  Lock,
+  PlusCircle,
+  MapPin,
 } from 'lucide-react';
 import {
+  AiEngineMode,
   AspectRatioMode,
   AudioTrackClip,
   CameraMotion,
@@ -25,7 +30,7 @@ import {
   ShotClip,
   SubtitleCue,
 } from '../types/cinema';
-import { LUT_PRESETS, STARTER_STILLS } from '../data/starterProject';
+import { LUT_PRESETS } from '../data/starterProject';
 import {
   KHMER_STAR_VOICES,
   findKhmerVoiceById,
@@ -63,10 +68,47 @@ interface BreakdownResult {
   shots: BreakdownShot[];
 }
 
+interface FeatureBlueprintAct {
+  actNumber: number;
+  actTitle: string;
+  runtimeTargetMin: number;
+  estimatedShots: number;
+  locationRef: string;
+  summary: string;
+  sceneSeedPrompt: string;
+}
+
+interface FeatureBlueprintResult {
+  filmTitle: string;
+  logline: string;
+  runtimeMinutes: number;
+  masterContinuityBible: string;
+  lockedCharacters: Array<{
+    name: string;
+    role: string;
+    appearanceAnchor: string;
+    wardrobeAnchor: string;
+  }>;
+  lockedLocations: Array<{
+    name: string;
+    lightingSpec: string;
+    architectureAnchor: string;
+  }>;
+  acts: FeatureBlueprintAct[];
+}
+
 interface ScreenplayViewProps {
   language: Language;
   aspectRatio: AspectRatioMode;
+  preferredAiEngine?: AiEngineMode;
   onApplyBreakdown: (
+    title: string,
+    clips: ShotClip[],
+    subtitles: SubtitleCue[],
+    characterBible?: string,
+    audioClips?: AudioTrackClip[]
+  ) => void;
+  onAppendBreakdown?: (
     title: string,
     clips: ShotClip[],
     subtitles: SubtitleCue[],
@@ -137,9 +179,17 @@ const STORY_TEMPLATES = [
 export const ScreenplayView: React.FC<ScreenplayViewProps> = ({
   language,
   aspectRatio,
+  preferredAiEngine = 'auto',
   onApplyBreakdown,
+  onAppendBreakdown,
 }) => {
   const t = TRANSLATIONS[language];
+  const [workflowMode, setWorkflowMode] = useState<'single_scene' | 'feature_pipeline'>('single_scene');
+  const [featureTargetMin, setFeatureTargetMin] = useState<number>(90);
+  const [featureBlueprint, setFeatureBlueprint] = useState<FeatureBlueprintResult | null>(null);
+  const [blueprintLoading, setBlueprintLoading] = useState(false);
+  const [activeActNumber, setActiveActNumber] = useState<number | null>(null);
+
   const [productionMode, setProductionMode] = useState<'khmer_live_action' | 'documentary' | 'global_live_action'>('khmer_live_action');
   const [premise, setPremise] = useState(STORY_TEMPLATES[0].premiseKm);
   const [characterBible, setCharacterBible] = useState(STORY_TEMPLATES[0].bible);
@@ -185,6 +235,7 @@ export const ScreenplayView: React.FC<ScreenplayViewProps> = ({
           tone,
           productionMode,
           language,
+          aiEngine: preferredAiEngine,
         }),
       });
       const data = await resp.json();
@@ -198,20 +249,55 @@ export const ScreenplayView: React.FC<ScreenplayViewProps> = ({
     }
   };
 
-  const handleGenerate = async () => {
-    setLoading(true);
+  const handleBuildFeatureBlueprint = async () => {
+    if (!premise.trim()) return;
+    setBlueprintLoading(true);
     setError(null);
+    setActiveActNumber(null);
     try {
-      const resp = await fetch('/api/screenplay/breakdown', {
+      const resp = await fetch('/api/screenplay/feature-blueprint', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           premise,
+          targetMinutes: featureTargetMin,
           genre,
           visualStyle,
           tone,
           productionMode,
           characterBible,
+          language,
+          aiEngine: preferredAiEngine,
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || 'Failed to build feature film blueprint.');
+      setFeatureBlueprint(data);
+      if (data.masterContinuityBible) {
+        setCharacterBible(data.masterContinuityBible);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to build feature blueprint.');
+    } finally {
+      setBlueprintLoading(false);
+    }
+  };
+
+  const runBreakdown = async (overridePremise?: string, overrideBible?: string, actNum?: number) => {
+    setLoading(true);
+    setError(null);
+    if (typeof actNum === 'number') setActiveActNumber(actNum);
+    try {
+      const resp = await fetch('/api/screenplay/breakdown', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          premise: overridePremise ?? premise,
+          genre,
+          visualStyle,
+          tone,
+          productionMode,
+          characterBible: overrideBible ?? characterBible,
           aspectRatio,
           shotCount,
           targetEngine,
@@ -223,7 +309,7 @@ export const ScreenplayView: React.FC<ScreenplayViewProps> = ({
         throw new Error(data.error || 'Failed to generate screenplay breakdown.');
       }
       setResult(data);
-      if (data.characterContinuity && !characterBible.trim()) {
+      if (data.characterContinuity && !(overrideBible ?? characterBible).trim()) {
         setCharacterBible(data.characterContinuity);
       }
     } catch (err) {
@@ -231,6 +317,27 @@ export const ScreenplayView: React.FC<ScreenplayViewProps> = ({
     } finally {
       setLoading(false);
     }
+  };
+
+  const handleGenerate = () => {
+    setActiveActNumber(null);
+    void runBreakdown();
+  };
+
+  const handleWriteActShots = (act: FeatureBlueprintAct) => {
+    const lockedLoc = featureBlueprint?.lockedLocations?.find(
+      (loc) =>
+        loc.name.toLowerCase().includes(act.locationRef.toLowerCase()) ||
+        act.locationRef.toLowerCase().includes(loc.name.toLowerCase())
+    );
+    const enrichedBible = [
+      featureBlueprint?.masterContinuityBible || characterBible,
+      lockedLoc ? `Location anchor: ${lockedLoc.name} (${lockedLoc.architectureAnchor}, ${lockedLoc.lightingSpec})` : '',
+    ]
+      .filter(Boolean)
+      .join(' | ');
+    const actPrompt = `Act ${act.actNumber} — ${act.actTitle} (${act.locationRef}): ${act.sceneSeedPrompt}`;
+    void runBreakdown(actPrompt, enrichedBible, act.actNumber);
   };
 
   const handleUpgradeShotPrompt = async (idx: number, mode: 'video' | 'image') => {
@@ -339,7 +446,6 @@ export const ScreenplayView: React.FC<ScreenplayViewProps> = ({
     const dialogueAnchors: Array<{ startSec: number; durSec: number; title: string; text: string }> = [];
 
     result.shots.forEach((s, idx) => {
-      const still = STARTER_STILLS[idx % STARTER_STILLS.length];
       const dur = Math.min(12, Math.max(3, Number(s.durationSec) || 5));
       const validMoves: CameraMotion[] = [
         'dolly_in',
@@ -361,7 +467,7 @@ export const ScreenplayView: React.FC<ScreenplayViewProps> = ({
         title: s.title || `Shot ${idx + 1}`,
         slugline: s.slugline || `SCENE ${idx + 1}`,
         mediaType: 'image',
-        mediaUrl: still.url,
+        mediaUrl: '',
         durationSec: dur,
         trimStartSec: 0,
         shotSize: s.shotSize || 'WS',
@@ -402,18 +508,33 @@ export const ScreenplayView: React.FC<ScreenplayViewProps> = ({
     const payload = buildTimelinePayload();
     if (!payload || !result) return;
     onApplyBreakdown(
-      result.projectTitle || 'Untitled Film',
+      featureBlueprint?.filmTitle || result.projectTitle || 'Untitled Film',
       payload.newClips,
       payload.newSubs,
       result.characterContinuity || characterBible
     );
   };
 
-  const handleBuildWithAutoVoiceover = async () => {
+  const handleAppendToTimeline = () => {
+    const payload = buildTimelinePayload();
+    if (!payload || !result || !onAppendBreakdown) return;
+    onAppendBreakdown(
+      featureBlueprint?.filmTitle || result.projectTitle || 'Untitled Film',
+      payload.newClips,
+      payload.newSubs,
+      result.characterContinuity || characterBible
+    );
+  };
+
+  const handleBuildWithAutoVoiceover = async (appendMode = false) => {
     const payload = buildTimelinePayload();
     if (!payload || !result) return;
     if (payload.dialogueAnchors.length === 0) {
-      handleLoadToTimeline();
+      if (appendMode && onAppendBreakdown) {
+        handleAppendToTimeline();
+      } else {
+        handleLoadToTimeline();
+      }
       return;
     }
 
@@ -461,8 +582,9 @@ export const ScreenplayView: React.FC<ScreenplayViewProps> = ({
         });
       }
 
-      onApplyBreakdown(
-        result.projectTitle || 'Untitled Film',
+      const targetFn = appendMode && onAppendBreakdown ? onAppendBreakdown : onApplyBreakdown;
+      targetFn(
+        featureBlueprint?.filmTitle || result.projectTitle || 'Untitled Film',
         payload.newClips,
         payload.newSubs,
         result.characterContinuity || characterBible,
@@ -486,8 +608,36 @@ export const ScreenplayView: React.FC<ScreenplayViewProps> = ({
             </h1>
             <p className="text-sm text-zinc-400 mt-1 max-w-2xl">{t.screenplaySub}</p>
           </div>
-          <div className="text-xs text-zinc-400 font-mono-tc whitespace-nowrap">
-            gemini-4-hydrogen · Live-Action Human Cinema · {aspectRatio}
+          <div className="flex items-center gap-3 shrink-0">
+            <div className="bg-[#12141A] border border-white/10 rounded-md p-0.5 flex items-center text-xs">
+              <button
+                type="button"
+                onClick={() => setWorkflowMode('single_scene')}
+                className={`px-3 py-1.5 rounded flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+                  workflowMode === 'single_scene'
+                    ? 'bg-amber-400 text-zinc-950 font-semibold'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                <Clapperboard className="w-3.5 h-3.5" />
+                <span>{language === 'km' ? 'ឈុតទោល' : 'Single Scene'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setWorkflowMode('feature_pipeline')}
+                className={`px-3 py-1.5 rounded flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+                  workflowMode === 'feature_pipeline'
+                    ? 'bg-amber-400 text-zinc-950 font-semibold'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                <Layers className="w-3.5 h-3.5" />
+                <span>{language === 'km' ? 'ភាពយន្តខ្នាតធំ 90 នាទី' : '90-Min Feature Pipeline'}</span>
+              </button>
+            </div>
+            <div className="hidden xl:block text-xs text-zinc-400 font-mono-tc whitespace-nowrap">
+              {aspectRatio}
+            </div>
           </div>
         </div>
 
@@ -687,12 +837,67 @@ export const ScreenplayView: React.FC<ScreenplayViewProps> = ({
               />
             </div>
 
+            {workflowMode === 'feature_pipeline' && (
+              <div className="bg-[#0B0C0E] border border-amber-400/25 rounded-md p-3.5 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-xs font-medium text-amber-200">
+                    <Layers className="w-3.5 h-3.5 text-amber-400" />
+                    <span>
+                      {language === 'km'
+                        ? 'រយៈពេលភាពយន្តពេញខ្នាត (បំបែក Act & ចាក់សោតួអង្គ)'
+                        : 'Feature Film Runtime Target (Modular Act & Asset Lock)'}
+                    </span>
+                  </div>
+                  <span className="text-[11px] font-mono-tc tabular-nums text-zinc-400">
+                    ~{Math.round((featureTargetMin * 60) / 5)} {language === 'km' ? 'ប្លង់សរុប' : 'shots @ 5s'}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {[15, 30, 60, 90].map((minVal) => (
+                    <button
+                      key={minVal}
+                      type="button"
+                      onClick={() => setFeatureTargetMin(minVal)}
+                      className={`px-3 py-1.5 rounded border text-xs font-mono-tc tabular-nums transition-colors ${
+                        featureTargetMin === minVal
+                          ? 'bg-amber-400/15 border-amber-400 text-amber-200 font-semibold'
+                          : 'bg-[#12141A] border-white/10 text-zinc-400 hover:text-zinc-200'
+                      }`}
+                    >
+                      {minVal} min
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={handleBuildFeatureBlueprint}
+                    disabled={blueprintLoading || !premise.trim()}
+                    className="ml-auto px-4 py-1.5 bg-amber-400 hover:bg-amber-300 disabled:opacity-50 text-zinc-950 font-semibold text-xs rounded-md flex items-center gap-1.5 whitespace-nowrap transition-colors"
+                  >
+                    {blueprintLoading ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Lock className="w-3.5 h-3.5" />
+                    )}
+                    <span>
+                      {blueprintLoading
+                        ? language === 'km'
+                          ? 'កំពុងរៀបចំប្លង់ភាពយន្ត...'
+                          : 'Architecting Blueprint...'
+                        : language === 'km'
+                        ? 'បង្កើតគ្រោងភាពយន្ត 90 នាទី'
+                        : 'Build Feature Blueprint'}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            )}
+
             <div className="flex flex-wrap items-center gap-2.5 pt-1">
               <button
                 type="button"
                 onClick={handleGenerate}
                 disabled={loading || !premise.trim()}
-                className="px-5 py-2.5 bg-amber-400 hover:bg-amber-300 disabled:opacity-50 text-zinc-950 font-semibold text-xs rounded-md flex items-center gap-2 transition-colors"
+                className="px-4 py-2.5 bg-amber-400 hover:bg-amber-300 disabled:opacity-50 text-zinc-950 font-semibold text-xs rounded-md flex items-center gap-2 whitespace-nowrap transition-colors"
               >
                 {loading ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
@@ -714,17 +919,34 @@ export const ScreenplayView: React.FC<ScreenplayViewProps> = ({
                     type="button"
                     onClick={handleLoadToTimeline}
                     disabled={voBuilding}
-                    className="px-4 py-2.5 bg-[#1D222D] hover:bg-zinc-700 disabled:opacity-50 text-zinc-100 border border-amber-400/40 font-medium text-xs rounded-md flex items-center gap-2 transition-colors"
+                    className="px-3.5 py-2.5 bg-[#1D222D] hover:bg-zinc-700 disabled:opacity-50 text-zinc-100 border border-amber-400/40 font-medium text-xs rounded-md flex items-center gap-1.5 whitespace-nowrap transition-colors"
                   >
                     <span>{t.sendToTimeline}</span>
                     <ArrowRight className="w-3.5 h-3.5 text-amber-300" />
                   </button>
 
+                  {onAppendBreakdown && (
+                    <button
+                      type="button"
+                      onClick={handleAppendToTimeline}
+                      disabled={voBuilding}
+                      className="px-3.5 py-2.5 bg-[#1D222D] hover:bg-zinc-700 disabled:opacity-50 text-emerald-200 border border-emerald-400/40 font-medium text-xs rounded-md flex items-center gap-1.5 whitespace-nowrap transition-colors"
+                      title={
+                        language === 'km'
+                          ? 'បន្ថែមឈុត/Act នេះតភ្ជាប់ពីក្រោយឈុតចាស់ដោយមិនលុបឈុតមុន'
+                          : 'Append this scene/Act onto the end of your existing movie timeline'
+                      }
+                    >
+                      <PlusCircle className="w-3.5 h-3.5 text-emerald-400" />
+                      <span>{language === 'km' ? 'បន្ថែមចូលភាពយន្ត' : 'Append to Movie'}</span>
+                    </button>
+                  )}
+
                   <select
                     value={selectedVoiceId}
                     onChange={(e) => setSelectedVoiceId(e.target.value)}
                     disabled={voBuilding}
-                    className="bg-[#161922] border border-white/10 rounded-md px-2.5 py-2 text-xs text-zinc-200 max-w-[195px]"
+                    className="bg-[#161922] border border-white/10 rounded-md px-2.5 py-2 text-xs text-zinc-200 max-w-[185px]"
                     title={language === 'km' ? 'ជ្រើសសំឡេងតារាខ្មែរ / Clone' : 'Khmer Star / Cloned Voice'}
                   >
                     {loadClonedVoices().map((cv) => (
@@ -741,9 +963,9 @@ export const ScreenplayView: React.FC<ScreenplayViewProps> = ({
 
                   <button
                     type="button"
-                    onClick={handleBuildWithAutoVoiceover}
+                    onClick={() => void handleBuildWithAutoVoiceover(workflowMode === 'feature_pipeline' && Boolean(onAppendBreakdown))}
                     disabled={voBuilding}
-                    className="px-3.5 py-2.5 bg-emerald-500/15 hover:bg-emerald-500/25 disabled:opacity-50 text-emerald-200 border border-emerald-400/40 font-medium text-xs rounded-md flex items-center gap-1.5 transition-colors"
+                    className="px-3.5 py-2.5 bg-emerald-500/15 hover:bg-emerald-500/25 disabled:opacity-50 text-emerald-200 border border-emerald-400/40 font-medium text-xs rounded-md flex items-center gap-1.5 whitespace-nowrap transition-colors"
                     title={
                       language === 'km'
                         ? 'បង្កើតសំឡេងនិយាយ AI គ្រប់ឃ្លាសន្ទនា ដាក់លើ A1 ព្រមជាមួយ Timeline'
@@ -760,6 +982,10 @@ export const ScreenplayView: React.FC<ScreenplayViewProps> = ({
                         ? language === 'km'
                           ? `កំពុងបង្កើតសំឡេង (${voProgressText})...`
                           : `Generating VO (${voProgressText})...`
+                        : workflowMode === 'feature_pipeline' && onAppendBreakdown
+                        ? language === 'km'
+                          ? 'បន្ថែមឈុត + សំឡេង AI'
+                          : 'Append + Auto VO'
                         : language === 'km'
                         ? 'បញ្ជូន + សំឡេង AI (A1)'
                         : 'Send + Auto Voiceover'}
@@ -770,7 +996,7 @@ export const ScreenplayView: React.FC<ScreenplayViewProps> = ({
                     type="button"
                     onClick={handleExportScript}
                     disabled={voBuilding}
-                    className="px-3.5 py-2.5 bg-[#161922] hover:bg-zinc-800 text-zinc-200 border border-white/10 text-xs rounded-md flex items-center gap-1.5 transition-colors"
+                    className="px-3.5 py-2.5 bg-[#161922] hover:bg-zinc-800 text-zinc-200 border border-white/10 text-xs rounded-md flex items-center gap-1.5 whitespace-nowrap transition-colors"
                   >
                     <FileDown className="w-3.5 h-3.5 text-amber-400" />
                     <span>{language === 'km' ? 'ទាញយកអត្ថបទ (.txt)' : 'Export Script'}</span>
@@ -815,6 +1041,110 @@ export const ScreenplayView: React.FC<ScreenplayViewProps> = ({
             </div>
           </div>
         </div>
+
+        {/* Feature Blueprint Acts & Asset Lock Matrix */}
+        {workflowMode === 'feature_pipeline' && featureBlueprint && (
+          <div className="bg-[#12141A] border border-amber-400/25 rounded-lg p-5 space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 border-b border-white/8 pb-4">
+              <div>
+                <div className="text-[11px] font-mono-tc text-amber-300">
+                  FEATURE BLUEPRINT · {featureBlueprint.runtimeMinutes} MIN · {featureBlueprint.acts?.length ?? 0} ACTS
+                </div>
+                <h2 className="font-display text-lg font-semibold text-zinc-100 mt-0.5">
+                  {featureBlueprint.filmTitle}
+                </h2>
+                <p className="text-xs text-zinc-300 mt-1 leading-relaxed">{featureBlueprint.logline}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => handleCopyPrompt('master-bible', featureBlueprint.masterContinuityBible)}
+                className="px-3 py-1.5 bg-[#1B1F2A] hover:bg-zinc-700 border border-white/10 rounded text-xs text-emerald-300 flex items-center gap-1.5 shrink-0 whitespace-nowrap"
+              >
+                {copiedKey === 'master-bible' ? <Check className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
+                <span>{language === 'km' ? 'ចម្លង Continuity Lock' : 'Copy Asset Lock'}</span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              <div className="bg-[#0B0C0E] border border-white/8 rounded-md p-3.5 space-y-2.5">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-emerald-300">
+                  <UserCheck className="w-3.5 h-3.5" />
+                  <span>{language === 'km' ? 'តួអង្គ និងសម្លៀកបំពាក់ជាប់លាប់ (Locked Cast)' : 'Locked Cast & Wardrobe'}</span>
+                </div>
+                <div className="space-y-2">
+                  {featureBlueprint.lockedCharacters?.map((ch, idx) => (
+                    <div key={`${ch.name}-${idx}`} className="border-t border-white/6 pt-2 first:border-t-0 first:pt-0 text-xs">
+                      <div className="font-medium text-zinc-100">
+                        {ch.name} <span className="text-zinc-500 font-normal">· {ch.role}</span>
+                      </div>
+                      <div className="text-[11px] text-zinc-400 mt-0.5">{ch.appearanceAnchor}</div>
+                      <div className="text-[11px] text-amber-200/80 mt-0.5">{ch.wardrobeAnchor}</div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="bg-[#0B0C0E] border border-white/8 rounded-md p-3.5 space-y-2.5">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-300">
+                  <MapPin className="w-3.5 h-3.5" />
+                  <span>{language === 'km' ? 'ទីតាំង និងពន្លឺកាមេរ៉ាជាប់លាប់ (Locked Sets)' : 'Locked Locations & Lighting'}</span>
+                </div>
+                <div className="space-y-2">
+                  {featureBlueprint.lockedLocations?.map((loc, idx) => (
+                    <div key={`${loc.name}-${idx}`} className="border-t border-white/6 pt-2 first:border-t-0 first:pt-0 text-xs">
+                      <div className="font-medium text-zinc-100">{loc.name}</div>
+                      <div className="text-[11px] text-zinc-400 mt-0.5">{loc.architectureAnchor}</div>
+                      <div className="text-[11px] text-sky-300/80 mt-0.5">{loc.lightingSpec}</div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+              {featureBlueprint.acts?.map((act) => {
+                const isActiveAct = activeActNumber === act.actNumber;
+                return (
+                  <div
+                    key={act.actNumber}
+                    className={`bg-[#0B0C0E] border rounded-md p-3.5 flex flex-col justify-between space-y-3 ${
+                      isActiveAct ? 'border-amber-400' : 'border-white/8'
+                    }`}
+                  >
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between text-[11px] font-mono-tc tabular-nums">
+                        <span className="text-amber-300 font-semibold">ACT 0{act.actNumber}</span>
+                        <span className="text-zinc-400">
+                          {act.runtimeTargetMin}m · ~{act.estimatedShots} shots
+                        </span>
+                      </div>
+                      <div className="text-sm font-semibold text-zinc-100">{act.actTitle}</div>
+                      <div className="text-[11px] text-emerald-300/90">{act.locationRef}</div>
+                      <p className="text-xs text-zinc-400 leading-relaxed">{act.summary}</p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={loading}
+                      onClick={() => handleWriteActShots(act)}
+                      className="w-full py-2 px-3 rounded bg-[#1B1F2A] hover:bg-amber-400 hover:text-zinc-950 border border-white/10 text-xs font-medium text-zinc-100 flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50"
+                    >
+                      {loading && isActiveAct ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Clapperboard className="w-3.5 h-3.5" />
+                      )}
+                      <span>
+                        {language === 'km'
+                          ? `និពន្ធប្លង់ Act ${act.actNumber}`
+                          : `Write Act ${act.actNumber} Shots`}
+                      </span>
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         {/* Breakdown Results Workspace */}
         {result && (

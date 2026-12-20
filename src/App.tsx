@@ -1,25 +1,35 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AiEngineMode,
   AmbientScoreMood,
   AspectRatioMode,
   AudioTrackClip,
+  AudioVolumeClipboard,
   BrandOverlayConfig,
+  CameraMotion,
   CaptionStyle,
   CaptionStyleConfig,
+  ClipKeyframe,
   ColorGrade,
   DirectorMessage,
   FilmProject,
   FlowCreditState,
   Language,
   LutPresetId,
+  MasterDeliveryProfile,
+  ProjectSnapshot,
+  RingToolId,
   ShotClip,
   SubtitleCue,
   TransitionType,
   WorkspaceTab,
 } from './types/cinema';
 import { DEFAULT_PROJECT, LUT_PRESETS } from './data/starterProject';
+import { CAPTION_EFFECT_PRESETS } from './data/captionPresets';
 import { buildClipTimeline } from './utils/canvasRenderer';
 import { clampKeyframesToDuration } from './utils/keyframes';
+import { generateSfxWavBlob, SOUND_FX_LIBRARY, SoundFxPreset } from './utils/sfxGenerator';
+import { saveBlobToMediaStore } from './utils/mediaStore';
 import { playheadBus } from './utils/playheadBus';
 import { TopBar } from './components/TopBar';
 import { MediaBinPanel } from './components/MediaBinPanel';
@@ -34,6 +44,9 @@ import { ModelsCreditsView } from './components/ModelsCreditsView';
 import { ExportModal } from './components/ExportModal';
 import { ProjectManagerModal } from './components/ProjectManagerModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { RingToolsMenu } from './components/RingToolsMenu';
+import { ReelStudioView } from './components/ReelStudioView';
+import { KeyboardShortcutsModal } from './components/KeyboardShortcutsModal';
 
 const PROJECT_STORAGE_KEY = 'kinoflow_studio_project_v1';
 const LIBRARY_STORAGE_KEY = 'kinoflow_studio_library_v1';
@@ -43,13 +56,68 @@ function getTodayStr(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
+function sanitizeProject(proj: FilmProject): FilmProject {
+  const legacyPattern = /\bxyz\b|xyz_logo|image_5f864fa5|012\s*985\s*587|រោងចក្រ\s*xyz|ក្រុមហ៊ុន\s*xyz/i;
+  const demoMediaPattern = /\/src\/assets\/images\/scene_|\/assets\/aistudio\/image_(2f2e61b2|3083c916)/i;
+  let next: FilmProject = proj;
+
+  // Completely wipe legacy built-in demo project from browser cache
+  if (next.id === 'kinoflow-demo-01') {
+    return DEFAULT_PROJECT;
+  }
+
+  const logoUrl = next.brandOverlay?.logoUrl ?? '';
+  if (logoUrl && (legacyPattern.test(logoUrl) || demoMediaPattern.test(logoUrl))) {
+    next = { ...next, brandOverlay: undefined };
+  }
+
+  const metaText = `${next.title ?? ''} ${next.director ?? ''} ${next.notes ?? ''}`;
+  if (legacyPattern.test(metaText)) {
+    next = {
+      ...next,
+      title: legacyPattern.test(next.title ?? '') ? DEFAULT_PROJECT.title : next.title,
+      director: legacyPattern.test(next.director ?? '') ? DEFAULT_PROJECT.director : next.director,
+      notes: legacyPattern.test(next.notes ?? '') ? '' : next.notes,
+    };
+  }
+
+  if (Array.isArray(next.subtitles) && next.subtitles.some((s) => legacyPattern.test(s.text ?? ''))) {
+    next = {
+      ...next,
+      subtitles: next.subtitles.filter((s) => !legacyPattern.test(s.text ?? '')),
+    };
+  }
+
+  if (Array.isArray(next.clips)) {
+    const cleanedClips = next.clips
+      .filter((c) => !demoMediaPattern.test(c.mediaUrl ?? ''))
+      .map((c) => {
+        if (!legacyPattern.test(`${c.title ?? ''} ${c.dialogue ?? ''} ${c.titleOverlay ?? ''} ${c.visualPrompt ?? ''}`)) {
+          return c;
+        }
+        return {
+          ...c,
+          title: legacyPattern.test(c.title ?? '') ? 'Scene' : c.title,
+          dialogue: legacyPattern.test(c.dialogue ?? '') ? '' : c.dialogue,
+          titleOverlay: legacyPattern.test(c.titleOverlay ?? '') ? '' : c.titleOverlay,
+          visualPrompt: legacyPattern.test(c.visualPrompt ?? '') ? '' : c.visualPrompt,
+        };
+      });
+    if (cleanedClips.length !== next.clips.length || cleanedClips.some((c, i) => c !== next.clips[i])) {
+      next = { ...next, clips: cleanedClips };
+    }
+  }
+
+  return next;
+}
+
 function loadInitialProject(): FilmProject {
   try {
     const raw = localStorage.getItem(PROJECT_STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as FilmProject;
-      if (parsed && Array.isArray(parsed.clips) && parsed.clips.length > 0) {
-        return parsed;
+      if (parsed && Array.isArray(parsed.clips)) {
+        return sanitizeProject(parsed);
       }
     }
   } catch {
@@ -79,6 +147,7 @@ function loadInitialCredits(): FlowCreditState {
     selectedImageModel: 'nano_banana_2',
     selectedVideoModel: 'veo_omni_fast',
     selectedEditPlan: 'capcut_free',
+    preferredAiEngine: 'auto',
     lastResetDate: today,
   };
 }
@@ -89,7 +158,7 @@ function loadInitialLibrary(): FilmProject[] {
     if (rawLib) {
       const parsed = JSON.parse(rawLib) as FilmProject[];
       if (Array.isArray(parsed) && parsed.length > 0) {
-        return parsed;
+        return parsed.map(sanitizeProject);
       }
     }
   } catch {
@@ -100,7 +169,7 @@ function loadInitialLibrary(): FilmProject[] {
 
 export default function App() {
   const [language, setLanguage] = useState<Language>('km');
-  const [activeTab, setActiveTab] = useState<WorkspaceTab>('marketing');
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>('timeline');
   const [projects, setProjects] = useState<FilmProject[]>(loadInitialLibrary);
   const [project, setProject] = useState<FilmProject>(() => loadInitialLibrary()[0] ?? DEFAULT_PROJECT);
   const [past, setPast] = useState<FilmProject[]>([]);
@@ -122,22 +191,44 @@ export default function App() {
   const [showGuides, setShowGuides] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [projectManagerOpen, setProjectManagerOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [directorMessages, setDirectorMessages] = useState<DirectorMessage[]>([]);
+  const [volumeClipboard, setVolumeClipboard] = useState<AudioVolumeClipboard | null>(null);
+  const [autoEditionLoading, setAutoEditionLoading] = useState(false);
+  const [autoEditionStatus, setAutoEditionStatus] = useState<string | null>(null);
+  const [ringToolsOpen, setRingToolsOpen] = useState(false);
+  const [activeFocusTool, setActiveFocusTool] = useState<RingToolId | null>(null);
+  const [replaceRequestTick, setReplaceRequestTick] = useState(0);
 
+  const [masterToast, setMasterToast] = useState<string | null>(null);
   const lastHistoryPushRef = useRef(0);
+
+  const showMasterToast = useCallback((msg: string) => {
+    setMasterToast(msg);
+  }, []);
+
+  useEffect(() => {
+    if (!masterToast) return;
+    const t = window.setTimeout(() => setMasterToast(null), 2600);
+    return () => window.clearTimeout(t);
+  }, [masterToast]);
 
   const commitProjectChange = useCallback(
     (updater: (prev: FilmProject) => FilmProject, coalesceMs: number = 0) => {
       setProject((prev) => {
         const next = updater(prev);
         if (next === prev) return prev;
+        const stampedNext: FilmProject = {
+          ...next,
+          updatedAt: new Date().toISOString(),
+        };
         const now = Date.now();
         if (coalesceMs === 0 || now - lastHistoryPushRef.current > coalesceMs) {
           setPast((p) => [...p.slice(-24), prev]);
           setFuture([]);
           lastHistoryPushRef.current = now;
         }
-        return next;
+        return stampedNext;
       });
     },
     []
@@ -197,6 +288,25 @@ export default function App() {
       // Ignore storage errors
     }
   }, [credits]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void fetch('/api/health')
+      .then((r) => r.json())
+      .then((data: { hasKey?: boolean; hasMetaAiKey?: boolean }) => {
+        if (!cancelled && data.hasKey && !data.hasMetaAiKey) {
+          setCredits((prev) =>
+            prev.preferredAiEngine === 'meta_llama'
+              ? { ...prev, preferredAiEngine: 'auto' }
+              : prev
+          );
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const { windows, totalDuration } = useMemo(
     () => buildClipTimeline(project.clips),
@@ -677,8 +787,16 @@ export default function App() {
   const handleResetProject = useCallback(() => {
     setIsPlaying(false);
     setCurrentTime(0);
-    commitProjectChange(() => DEFAULT_PROJECT);
-    setSelectedClipId(DEFAULT_PROJECT.clips[0]?.id ?? null);
+    commitProjectChange(() => ({
+      ...DEFAULT_PROJECT,
+      clips: [],
+      audioClips: [],
+      subtitles: [],
+      markers: [],
+    }));
+    setSelectedClipId(null);
+    setSelectedAudioId(null);
+    setSelectedSubtitleId(null);
   }, [commitProjectChange]);
 
   const handleApplyBreakdown = useCallback(
@@ -699,6 +817,45 @@ export default function App() {
         subtitles: newSubs,
         audioClips: newAudioClips ?? prev.audioClips,
       }));
+      setSelectedClipId(newClips[0]?.id ?? null);
+      setActiveTab('timeline');
+    },
+    [commitProjectChange]
+  );
+
+  const handleAppendBreakdown = useCallback(
+    (
+      title: string,
+      newClips: ShotClip[],
+      newSubs: SubtitleCue[],
+      characterBible?: string,
+      newAudioClips?: AudioTrackClip[]
+    ) => {
+      if (newClips.length === 0) return;
+      setIsPlaying(false);
+      let appendOffsetSec = 0;
+      commitProjectChange((prev) => {
+        const existingTotal = prev.clips.reduce((acc, c) => acc + c.durationSec, 0);
+        appendOffsetSec = Number(existingTotal.toFixed(1));
+        const shiftedSubs = newSubs.map((s) => ({
+          ...s,
+          startTimeSec: Number((s.startTimeSec + appendOffsetSec).toFixed(1)),
+          endTimeSec: Number((s.endTimeSec + appendOffsetSec).toFixed(1)),
+        }));
+        const shiftedAudio = (newAudioClips ?? []).map((a) => ({
+          ...a,
+          startTimeSec: Number((a.startTimeSec + appendOffsetSec).toFixed(1)),
+        }));
+        return {
+          ...prev,
+          title: prev.title === DEFAULT_PROJECT.title ? title : prev.title,
+          characterBible: characterBible ?? prev.characterBible,
+          clips: [...prev.clips, ...newClips],
+          subtitles: [...prev.subtitles, ...shiftedSubs],
+          audioClips: [...prev.audioClips, ...shiftedAudio],
+        };
+      });
+      setCurrentTime(appendOffsetSec);
       setSelectedClipId(newClips[0]?.id ?? null);
       setActiveTab('timeline');
     },
@@ -741,6 +898,584 @@ export default function App() {
     [commitProjectChange]
   );
 
+  const handleApplyVolumeToAllAudio = useCallback(
+    (vol: AudioVolumeClipboard) => {
+      commitProjectChange((prev) => ({
+        ...prev,
+        clips: prev.clips.map((c) =>
+          c.mediaType === 'video'
+            ? {
+                ...c,
+                videoVolume: vol.volume,
+                videoMuted: vol.muted ?? false,
+              }
+            : c
+        ),
+        audioClips: prev.audioClips.map((ac) => ({
+          ...ac,
+          volume: vol.volume,
+          ...(typeof vol.fadeInSec === 'number' ? { fadeInSec: vol.fadeInSec } : {}),
+          ...(typeof vol.fadeOutSec === 'number' ? { fadeOutSec: vol.fadeOutSec } : {}),
+        })),
+      }));
+    },
+    [commitProjectChange]
+  );
+
+  const handleAutoEdition = useCallback(async () => {
+    if (autoEditionLoading || project.clips.length === 0) return;
+    setAutoEditionLoading(true);
+    setAutoEditionStatus(null);
+    setIsPlaying(false);
+    try {
+      const res = await fetch('/api/director/auto-edition', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          clips: project.clips.map((c) => ({
+            id: c.id,
+            title: c.title,
+            durationSec: c.durationSec,
+            shotSize: c.shotSize,
+            cameraMove: c.cameraMove,
+            dialogue: c.dialogue,
+            mediaType: c.mediaType,
+          })),
+          aspectRatio: project.aspectRatio,
+          language,
+        }),
+      });
+      const data = (await res.json()) as {
+        error?: string;
+        summary?: string;
+        recommendedLut?: string;
+        recommendedCaptionStyle?: string;
+        recommendedScoreMood?: string;
+        clips?: Array<{
+          clipId: string;
+          durationSec?: number;
+          cameraMove?: string;
+          motionIntensity?: number;
+          transitionIn?: string;
+          playbackRate?: number;
+          retouchSmooth?: number;
+          retouchBrighten?: number;
+          zoomStart?: number;
+          zoomEnd?: number;
+          sfxId?: string;
+        }>;
+      };
+      if (!res.ok) {
+        throw new Error(data.error || 'Auto Edition request failed.');
+      }
+
+      const validLuts = Object.keys(LUT_PRESETS) as LutPresetId[];
+      const nextLut: LutPresetId = validLuts.includes(data.recommendedLut as LutPresetId)
+        ? (data.recommendedLut as LutPresetId)
+        : 'angkor_amber';
+      const baseGrade = LUT_PRESETS[nextLut].grade;
+
+      const validCaptions = CAPTION_EFFECT_PRESETS.map((p) => p.id);
+      const nextCaption: CaptionStyle | undefined = validCaptions.includes(
+        data.recommendedCaptionStyle as CaptionStyle
+      )
+        ? (data.recommendedCaptionStyle as CaptionStyle)
+        : undefined;
+
+      const validMoods: AmbientScoreMood[] = [
+        'none',
+        'ancient_drone',
+        'noir_rain',
+        'tension_pulse',
+        'horizon_strings',
+      ];
+      const nextMood: AmbientScoreMood | undefined = validMoods.includes(
+        data.recommendedScoreMood as AmbientScoreMood
+      )
+        ? (data.recommendedScoreMood as AmbientScoreMood)
+        : undefined;
+
+      const validMoves: CameraMotion[] = [
+        'dolly_in',
+        'dolly_out',
+        'pan_left',
+        'pan_right',
+        'handheld',
+        'static',
+      ];
+      const validTransitions: TransitionType[] = [
+        'cut',
+        'crossfade',
+        'dip_black',
+        'wipe_left',
+        'slide_left',
+      ];
+
+      const aiClips = Array.isArray(data.clips) ? data.clips : [];
+
+      const updatedClips: ShotClip[] = project.clips.map((c) => {
+        const adj = aiClips.find((a) => a.clipId === c.id);
+        const maxDur =
+          c.mediaType === 'video' && c.sourceDurationSec
+            ? Math.max(2, c.sourceDurationSec / Math.max(0.5, Number(adj?.playbackRate) || 1))
+            : 15;
+        const nextDur = adj?.durationSec
+          ? Number(Math.min(maxDur, Math.max(1.8, adj.durationSec)).toFixed(1))
+          : c.durationSec;
+
+        const nextRate = adj?.playbackRate
+          ? Number(Math.min(4, Math.max(0.5, adj.playbackRate)).toFixed(2))
+          : c.playbackRate ?? 1;
+
+        const zStart =
+          typeof adj?.zoomStart === 'number'
+            ? Math.min(1.4, Math.max(0.85, Number(adj.zoomStart.toFixed(2))))
+            : null;
+        const zEnd =
+          typeof adj?.zoomEnd === 'number'
+            ? Math.min(1.5, Math.max(0.85, Number(adj.zoomEnd.toFixed(2))))
+            : null;
+
+        let nextKeyframes: ClipKeyframe[] | undefined = c.keyframes;
+        if (zStart !== null && zEnd !== null && Math.abs(zEnd - zStart) >= 0.03) {
+          nextKeyframes = [
+            {
+              id: `kf-auto-a-${c.id}-${Date.now()}`,
+              timeSec: 0,
+              scale: zStart,
+              opacity: 1,
+              easing: 'ease_in_out',
+            },
+            {
+              id: `kf-auto-b-${c.id}-${Date.now()}`,
+              timeSec: nextDur,
+              scale: zEnd,
+              opacity: 1,
+              easing: 'ease_out',
+            },
+          ];
+        } else if (c.keyframes) {
+          nextKeyframes = clampKeyframesToDuration(c.keyframes, nextDur);
+        }
+
+        return {
+          ...c,
+          durationSec: nextDur,
+          playbackRate: nextRate,
+          cameraMove:
+            adj?.cameraMove && validMoves.includes(adj.cameraMove as CameraMotion)
+              ? (adj.cameraMove as CameraMotion)
+              : c.cameraMove,
+          motionIntensity:
+            typeof adj?.motionIntensity === 'number'
+              ? Math.min(100, Math.max(0, Math.round(adj.motionIntensity)))
+              : c.motionIntensity,
+          transitionIn:
+            adj?.transitionIn && validTransitions.includes(adj.transitionIn as TransitionType)
+              ? (adj.transitionIn as TransitionType)
+              : c.transitionIn,
+          retouch: {
+            smooth:
+              typeof adj?.retouchSmooth === 'number'
+                ? Math.min(80, Math.max(0, Math.round(adj.retouchSmooth)))
+                : c.retouch?.smooth ?? 18,
+            brighten:
+              typeof adj?.retouchBrighten === 'number'
+                ? Math.min(60, Math.max(0, Math.round(adj.retouchBrighten)))
+                : c.retouch?.brighten ?? 12,
+            clarity: c.retouch?.clarity ?? 15,
+            warmth: c.retouch?.warmth ?? 0,
+          },
+          keyframes: nextKeyframes,
+          grade: {
+            ...c.grade,
+            lut: nextLut,
+            ...baseGrade,
+          },
+        };
+      });
+
+      // Synthesize subtle transition SFX clips at AI-selected cut boundaries
+      const validSfxIds = new Set(SOUND_FX_LIBRARY.map((s) => s.id));
+      const newSfxAudio: AudioTrackClip[] = [];
+      let timelineCursor = 0;
+      for (let i = 0; i < updatedClips.length; i++) {
+        const clipItem = updatedClips[i];
+        const adj = aiClips.find((a) => a.clipId === clipItem.id);
+        const sfxId = adj?.sfxId;
+        if (i > 0 && sfxId && validSfxIds.has(sfxId as SoundFxPreset['id'])) {
+          try {
+            const { wavBlob, durationSec: sfxDur } = await generateSfxWavBlob(
+              sfxId as SoundFxPreset['id']
+            );
+            const sfxIdKey = `sfx-auto-${clipItem.id}-${Date.now()}`;
+            const storedUrl = await saveBlobToMediaStore(wavBlob, sfxIdKey);
+            const presetMeta = SOUND_FX_LIBRARY.find((s) => s.id === sfxId);
+            newSfxAudio.push({
+              id: sfxIdKey,
+              track: 'A2',
+              title: `SFX · ${presetMeta?.nameEn ?? sfxId}`,
+              sourceType: 'upload',
+              audioUrl: storedUrl,
+              startTimeSec: Math.max(0, Number((timelineCursor - 0.15).toFixed(2))),
+              durationSec: Number(sfxDur.toFixed(2)),
+              volume: 0.45,
+              fadeInSec: 0.05,
+              fadeOutSec: 0.15,
+            });
+          } catch {
+            // Skip failed SFX synthesis safely
+          }
+        }
+        timelineCursor += clipItem.durationSec;
+      }
+
+      const nextTotalDur = Math.max(10, timelineCursor);
+
+      commitProjectChange((prev) => {
+        const baseAudio = prev.audioClips.filter((a) => !a.id.startsWith('sfx-auto-'));
+        let nextAudio = [...baseAudio, ...newSfxAudio];
+        if (nextMood) {
+          const withoutSynth = nextAudio.filter((a) => a.sourceType !== 'synth');
+          if (nextMood === 'none') {
+            nextAudio = withoutSynth;
+          } else {
+            nextAudio = [
+              ...withoutSynth,
+              {
+                id: 'audio-score-active',
+                track: 'A2',
+                title: `Score · ${nextMood.replace('_', ' ')}`,
+                sourceType: 'synth',
+                synthMood: nextMood,
+                startTimeSec: 0,
+                durationSec: nextTotalDur,
+                volume: 0.35,
+              },
+            ];
+          }
+        }
+        return {
+          ...prev,
+          captionStyle: nextCaption ?? prev.captionStyle,
+          clips: updatedClips,
+          audioClips: nextAudio,
+        };
+      });
+
+      setAutoEditionStatus(
+        data.summary ||
+          (language === 'km'
+            ? 'បានកាត់ត AI រួចរាល់ (ពណ៌ ចង្វាក់ Keyframe & SFX)'
+            : 'Auto Edition complete (pacing, grade, keyframes & SFX)')
+      );
+    } catch (err) {
+      setAutoEditionStatus(err instanceof Error ? err.message : 'Auto Edition failed.');
+    } finally {
+      setAutoEditionLoading(false);
+    }
+  }, [autoEditionLoading, project.clips, project.aspectRatio, language, commitProjectChange]);
+
+  const handleCreateMasterProject = useCallback(
+    (
+      title: string,
+      director: string,
+      aspectRatio: AspectRatioMode = '2.39:1',
+      fps: 24 | 30 = 24,
+      masterProfile: MasterDeliveryProfile = 'cinema_master'
+    ) => {
+      const nowIso = new Date().toISOString();
+      const fresh: FilmProject = {
+        ...DEFAULT_PROJECT,
+        id: `proj-${Date.now()}`,
+        title: title.trim() || (language === 'km' ? 'គម្រោង Master ថ្មី' : 'New Master Film'),
+        director: director.trim() || 'Director Cut',
+        aspectRatio,
+        fps,
+        masterProfile,
+        updatedAt: nowIso,
+        notes: '',
+        snapshots: [],
+        clips: [],
+        audioClips: [],
+        subtitles: [],
+        markers: [],
+      };
+      setIsPlaying(false);
+      setCurrentTime(0);
+      setPast([]);
+      setFuture([]);
+      setProjects((prev) => [fresh, ...prev]);
+      setProject(fresh);
+      setSelectedClipId(null);
+      setSelectedAudioId(null);
+      setSelectedSubtitleId(null);
+      setActiveTab('timeline');
+      showMasterToast(
+        language === 'km'
+          ? `បានបង្កើតគម្រោង Master៖ ${fresh.title}`
+          : `Created Master project: ${fresh.title}`
+      );
+    },
+    [language, showMasterToast]
+  );
+
+  const handleDuplicateProject = useCallback(
+    (id: string) => {
+      const source = projects.find((p) => p.id === id) ?? project;
+      const nowMs = Date.now();
+      const cloned: FilmProject = {
+        ...JSON.parse(JSON.stringify(source)),
+        id: `proj-${nowMs}`,
+        title: `${source.title} · Master Copy`,
+        updatedAt: new Date().toISOString(),
+        snapshots: [],
+      };
+      setIsPlaying(false);
+      setCurrentTime(0);
+      setPast([]);
+      setFuture([]);
+      setProjects((prev) => [cloned, ...prev]);
+      setProject(cloned);
+      setSelectedClipId(cloned.clips[0]?.id ?? null);
+      setSelectedAudioId(null);
+      setSelectedSubtitleId(null);
+      setActiveTab('timeline');
+      showMasterToast(
+        language === 'km'
+          ? `បានចម្លងគម្រោង៖ ${cloned.title}`
+          : `Cloned Master cut: ${cloned.title}`
+      );
+    },
+    [projects, project, language, showMasterToast]
+  );
+
+  const handleSaveMasterSnapshot = useCallback(
+    (label?: string) => {
+      setProject((prev) => {
+        const { snapshots: existingSnapshots = [], ...projectWithoutSnapshots } = prev;
+        const nextIndex = existingSnapshots.length + 1;
+        const { totalDuration: dur } = buildClipTimeline(prev.clips);
+        const snap: ProjectSnapshot = {
+          id: `snap-${Date.now()}`,
+          label:
+            label?.trim() ||
+            (language === 'km' ? `កំណែ Master #${nextIndex}` : `Master Cut #${nextIndex}`),
+          createdAt: new Date().toISOString(),
+          clipsCount: prev.clips.length,
+          durationSec: dur,
+          projectData: JSON.stringify(projectWithoutSnapshots),
+        };
+        return {
+          ...prev,
+          updatedAt: new Date().toISOString(),
+          snapshots: [snap, ...existingSnapshots].slice(0, 8),
+        };
+      });
+      showMasterToast(
+        language === 'km'
+          ? 'បានរក្សាទុក Snapshot គម្រោង Master រួចរាល់'
+          : 'Saved Master Snapshot checkpoint'
+      );
+    },
+    [language, showMasterToast]
+  );
+
+  const handleRestoreMasterSnapshot = useCallback(
+    (snapshotId: string) => {
+      const target = project.snapshots?.find((s) => s.id === snapshotId);
+      if (!target) return;
+      try {
+        const parsed = sanitizeProject(JSON.parse(target.projectData) as FilmProject);
+        if (!parsed || !Array.isArray(parsed.clips)) return;
+        setIsPlaying(false);
+        setCurrentTime(0);
+        commitProjectChange((prev) => ({
+          ...parsed,
+          id: prev.id,
+          snapshots: prev.snapshots ?? [],
+        }));
+        setSelectedClipId(parsed.clips[0]?.id ?? null);
+        setSelectedAudioId(null);
+        setSelectedSubtitleId(null);
+        showMasterToast(
+          language === 'km'
+            ? `បានស្ដារ Snapshot៖ ${target.label}`
+            : `Restored checkpoint: ${target.label}`
+        );
+      } catch {
+        // Ignore malformed snapshot payload
+      }
+    },
+    [project.snapshots, commitProjectChange, language, showMasterToast]
+  );
+
+  const handleDeleteMasterSnapshot = useCallback((snapshotId: string) => {
+    setProject((prev) => ({
+      ...prev,
+      snapshots: (prev.snapshots ?? []).filter((s) => s.id !== snapshotId),
+    }));
+  }, []);
+
+  const handleDownloadMasterJson = useCallback(() => {
+    const blob = new Blob([JSON.stringify(project, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${project.id}-master.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showMasterToast(
+      language === 'km'
+        ? 'បានទាញយកឯកសារបម្រុង JSON រួចរាល់'
+        : 'Downloaded Master JSON archive'
+    );
+  }, [project, language, showMasterToast]);
+
+  const handleSelectRingTool = useCallback(
+    (toolId: RingToolId) => {
+      switch (toolId) {
+        case 'project_hub':
+          setIsPlaying(false);
+          setProjectManagerOpen(true);
+          break;
+        case 'new_master':
+          handleCreateMasterProject(
+            language === 'km' ? 'គម្រោង Master ថ្មី' : 'New Master Film',
+            'Director Cut',
+            '2.39:1',
+            24,
+            'cinema_master'
+          );
+          break;
+        case 'duplicate_project':
+          handleDuplicateProject(project.id);
+          break;
+        case 'save_snapshot':
+          handleSaveMasterSnapshot();
+          break;
+        case 'export_master':
+          setIsPlaying(false);
+          setExportOpen(true);
+          break;
+        case 'export_json':
+          handleDownloadMasterJson();
+          break;
+        case 'toggle_guides':
+          setShowGuides((g) => !g);
+          setActiveTab('timeline');
+          break;
+        case 'models_credits':
+          setIsPlaying(false);
+          setActiveTab('models');
+          break;
+        case 'auto_edition':
+          setActiveTab('timeline');
+          void handleAutoEdition();
+          break;
+        case 'split':
+          setActiveTab('timeline');
+          if (selectedAudioId) {
+            handleSplitAudioAtPlayhead(selectedAudioId);
+          } else {
+            handleSplitAtPlayhead();
+          }
+          break;
+        case 'mirror':
+          if (selectedWindow?.clip) {
+            handleUpdateClip(selectedWindow.clip.id, {
+              flipH: !selectedWindow.clip.flipH,
+            });
+          }
+          break;
+        case 'replace':
+          setSelectedAudioId(null);
+          setActiveTab('timeline');
+          setActiveFocusTool('transform');
+          setReplaceRequestTick((n) => n + 1);
+          break;
+        case 'delete':
+          if (selectedAudioId) {
+            handleDeleteAudioClip(selectedAudioId);
+          } else if (selectedClipId && project.clips.length > 1) {
+            handleDeleteClip(selectedClipId);
+          }
+          break;
+        case 'paste_volume':
+          if (volumeClipboard) {
+            if (selectedAudioId) {
+              handleUpdateAudioClip(selectedAudioId, {
+                volume: volumeClipboard.volume,
+                fadeInSec: volumeClipboard.fadeInSec,
+                fadeOutSec: volumeClipboard.fadeOutSec,
+              });
+            } else if (selectedWindow?.clip) {
+              handleUpdateClip(selectedWindow.clip.id, {
+                videoVolume: volumeClipboard.volume,
+                videoMuted: Boolean(volumeClipboard.muted),
+                fadeInSec: volumeClipboard.fadeInSec ?? selectedWindow.clip.fadeInSec,
+                fadeOutSec: volumeClipboard.fadeOutSec ?? selectedWindow.clip.fadeOutSec,
+              });
+            }
+          }
+          break;
+        case 'voice_enhance': {
+          setActiveTab('timeline');
+          if (!selectedAudioId) {
+            const audioCandidate =
+              project.audioClips.find((a) => Boolean(a.audioUrl)) ?? project.audioClips[0];
+            if (audioCandidate) {
+              setSelectedAudioId(audioCandidate.id);
+            }
+          }
+          break;
+        }
+        case 'screenplay':
+          setIsPlaying(false);
+          setActiveTab('screenplay');
+          break;
+        case 'storyboard':
+          setIsPlaying(false);
+          setActiveTab('storyboard');
+          break;
+        case 'marketing':
+          setIsPlaying(false);
+          setActiveTab('marketing');
+          break;
+        case 'director_ai':
+          setIsPlaying(false);
+          setActiveTab('agent');
+          break;
+        default:
+          setSelectedAudioId(null);
+          setActiveFocusTool(toolId);
+          setActiveTab('timeline');
+          break;
+      }
+    },
+    [
+      handleCreateMasterProject,
+      handleDuplicateProject,
+      handleSaveMasterSnapshot,
+      handleDownloadMasterJson,
+      language,
+      project.id,
+      handleAutoEdition,
+      selectedAudioId,
+      handleSplitAudioAtPlayhead,
+      handleSplitAtPlayhead,
+      selectedWindow,
+      handleUpdateClip,
+      selectedClipId,
+      project.clips.length,
+      project.audioClips,
+      handleDeleteAudioClip,
+      handleDeleteClip,
+      volumeClipboard,
+      handleUpdateAudioClip,
+    ]
+  );
+
   // Global NLE Keyboard Shortcuts (when not typing in inputs)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -765,7 +1500,38 @@ export default function App() {
         return;
       }
 
-      if (activeTab !== 'timeline' || exportOpen) return;
+      if (e.key === '?' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        setShortcutsOpen((v) => !v);
+        return;
+      }
+
+      if (exportOpen || projectManagerOpen || shortcutsOpen) return;
+
+      if (e.key.toLowerCase() === 'r' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        setRingToolsOpen((v) => !v);
+        return;
+      }
+      if (e.key.toLowerCase() === 'e' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        setIsPlaying(false);
+        setExportOpen(true);
+        return;
+      }
+      if (e.key.toLowerCase() === 'p' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        setIsPlaying(false);
+        setProjectManagerOpen(true);
+        return;
+      }
+      if (e.key.toLowerCase() === 'g' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        setShowGuides((g) => !g);
+        return;
+      }
+
+      if (activeTab !== 'timeline' || ringToolsOpen) return;
 
       if (e.code === 'Space') {
         e.preventDefault();
@@ -804,7 +1570,7 @@ export default function App() {
           handleDeleteAudioClip(selectedAudioId);
         } else if (selectedSubtitleId) {
           handleDeleteSubtitle(selectedSubtitleId);
-        } else if (selectedClipId && project.clips.length > 1) {
+        } else if (selectedClipId) {
           handleDeleteClip(selectedClipId);
         }
       }
@@ -815,6 +1581,9 @@ export default function App() {
   }, [
     activeTab,
     exportOpen,
+    projectManagerOpen,
+    shortcutsOpen,
+    ringToolsOpen,
     isPlaying,
     project.fps,
     project.clips.length,
@@ -843,6 +1612,15 @@ export default function App() {
           setIsPlaying(false);
           setExportOpen(true);
         }}
+        onOpenProjects={() => {
+          setIsPlaying(false);
+          setProjectManagerOpen(true);
+        }}
+        onOpenShortcuts={() => setShortcutsOpen(true)}
+        canUndo={past.length > 0}
+        canRedo={future.length > 0}
+        onUndo={handleUndo}
+        onRedo={handleRedo}
         language={language}
         projectTitle={project.title}
       />
@@ -880,6 +1658,7 @@ export default function App() {
               hideSubs={hideSubs}
               showGuides={showGuides}
               brandOverlay={project.brandOverlay}
+              filmGrain={project.filmGrain}
               language={language}
               onTimeUpdate={setCurrentTime}
               onTogglePlay={() => setIsPlaying((p) => !p)}
@@ -897,6 +1676,13 @@ export default function App() {
                     : undefined,
                 }))
               }
+              onChangeFilmGrain={(nextGrain) =>
+                commitProjectChange((prev) => ({ ...prev, filmGrain: nextGrain }))
+              }
+              onChangeClipGrade={(clipId, nextGrade) =>
+                handleUpdateClip(clipId, { grade: nextGrade })
+              }
+              onApplyGradeToAll={handleApplyGradeToAll}
               onChangeAspectRatio={(ratio: AspectRatioMode) =>
                 commitProjectChange((prev) => ({ ...prev, aspectRatio: ratio }))
               }
@@ -905,10 +1691,12 @@ export default function App() {
                 setIsPlaying(false);
                 setProjectManagerOpen(true);
               }}
+              onOpenRingTools={() => setRingToolsOpen(true)}
             />
 
             <InspectorPanel
               clip={selectedWindow?.clip ?? null}
+              totalClipsCount={project.clips.length}
               selectedAudioClip={selectedAudioClip}
               selectedSubtitleId={selectedSubtitleId}
               clipStartTime={selectedWindow?.startSec ?? 0}
@@ -917,11 +1705,23 @@ export default function App() {
               captionStyle={project.captionStyle ?? 'cinema_box'}
               captionConfig={project.captionConfig}
               language={language}
+              autoEditionLoading={autoEditionLoading}
+              autoEditionStatus={autoEditionStatus}
+              volumeClipboard={volumeClipboard}
+              activeFocusTool={activeFocusTool}
+              replaceRequestTick={replaceRequestTick}
+              onOpenRingTools={() => setRingToolsOpen(true)}
+              onClearFocusTool={() => setActiveFocusTool(null)}
+              onAutoEdition={() => void handleAutoEdition()}
               onUpdateClip={handleUpdateClip}
+              onDeleteClip={handleDeleteClip}
               onUpdateAudioClip={handleUpdateAudioClip}
               onSplitAudioAtPlayhead={handleSplitAudioAtPlayhead}
               onDuplicateAudioClip={handleDuplicateAudioClip}
+              onDeleteAudioClip={handleDeleteAudioClip}
               onClearAudioSelection={() => setSelectedAudioId(null)}
+              onCopyVolume={setVolumeClipboard}
+              onApplyVolumeToAllAudio={handleApplyVolumeToAllAudio}
               onApplyGradeToAll={handleApplyGradeToAll}
               onAddAudioClip={handleAddAudioClip}
               onAddSubtitle={handleAddSubtitle}
@@ -983,6 +1783,7 @@ export default function App() {
             onTrimClipStart={handleTrimClipStart}
             onMoveAudioClip={handleMoveAudioClip}
             onResizeAudioClip={handleResizeAudioClip}
+            onUpdateAudioClip={handleUpdateAudioClip}
             onDeleteAudioClip={handleDeleteAudioClip}
             onMoveSubtitle={handleMoveSubtitle}
             onResizeSubtitle={handleResizeSubtitle}
@@ -992,15 +1793,62 @@ export default function App() {
             onUndo={handleUndo}
             onRedo={handleRedo}
             onResetProject={handleResetProject}
+            autoEditionLoading={autoEditionLoading}
+            onAutoEdition={() => void handleAutoEdition()}
+            onOpenRingTools={() => setRingToolsOpen(true)}
           />
         </main>
+      )}
+
+      {activeTab === 'reels' && (
+        <ReelStudioView
+          project={project}
+          language={language}
+          preferredAiEngine={credits.preferredAiEngine ?? 'auto'}
+          autoEditionLoading={autoEditionLoading}
+          onChangeAiEngine={(engine: AiEngineMode) =>
+            setCredits((prev) => ({ ...prev, preferredAiEngine: engine }))
+          }
+          onChangeAspectRatio={(ratio: AspectRatioMode) =>
+            commitProjectChange((prev) => ({ ...prev, aspectRatio: ratio }))
+          }
+          onChangeFps={(nextFps) =>
+            commitProjectChange((prev) => ({ ...prev, fps: nextFps }))
+          }
+          onUpdateProjectMeta={(patch) =>
+            commitProjectChange((prev) => ({ ...prev, ...patch }))
+          }
+          onUpdateClip={handleUpdateClip}
+          onReorderClip={handleReorderClip}
+          onDuplicateClip={handleDuplicateClip}
+          onDeleteClip={handleDeleteClip}
+          onAddShot={handleAddShot}
+          onApplyGradeToAll={handleApplyGradeToAll}
+          onChangeCaptionStyle={(style: CaptionStyle) =>
+            commitProjectChange((prev) => ({ ...prev, captionStyle: style }))
+          }
+          onChangeCaptionConfig={(cfg: CaptionStyleConfig) =>
+            commitProjectChange((prev) => ({ ...prev, captionConfig: cfg }))
+          }
+          onSyncSubtitlesFromShots={handleSyncSubtitlesFromShots}
+          onAddSubtitle={handleAddSubtitle}
+          onUpdateSubtitle={handleUpdateSubtitle}
+          onSetAmbientScore={handleSetAmbientScore}
+          onAddAudioClip={handleAddAudioClip}
+          onApplyBreakdown={handleApplyBreakdown}
+          onAutoEdition={() => void handleAutoEdition()}
+          onGoToTimeline={() => setActiveTab('timeline')}
+          onOpenExport={() => setExportOpen(true)}
+        />
       )}
 
       {activeTab === 'screenplay' && (
         <ScreenplayView
           language={language}
           aspectRatio={project.aspectRatio}
+          preferredAiEngine={credits.preferredAiEngine ?? 'auto'}
           onApplyBreakdown={handleApplyBreakdown}
+          onAppendBreakdown={handleAppendBreakdown}
         />
       )}
 
@@ -1009,9 +1857,13 @@ export default function App() {
           clips={project.clips}
           aspectRatio={project.aspectRatio}
           characterBible={project.characterBible}
+          preferredAiEngine={credits.preferredAiEngine ?? 'auto'}
           language={language}
           credits={credits}
           onUpdateClip={handleUpdateClip}
+          onUpdateCharacterBible={(nextBible) =>
+            commitProjectChange((prev) => ({ ...prev, characterBible: nextBible }))
+          }
           onSelectShotInTimeline={(id) => {
             setSelectedClipId(id);
             const targetWin = windows.find((w) => w.clip.id === id);
@@ -1029,6 +1881,10 @@ export default function App() {
         <MarketingStudioView
           language={language}
           project={project}
+          preferredAiEngine={credits.preferredAiEngine ?? 'auto'}
+          onChangeAiEngine={(engine: AiEngineMode) =>
+            setCredits((prev) => ({ ...prev, preferredAiEngine: engine }))
+          }
           onApplyBreakdown={handleApplyBreakdown}
           onAddShot={handleAddShot}
           onUpdateClip={handleUpdateClip}
@@ -1048,6 +1904,9 @@ export default function App() {
           language={language}
           messages={directorMessages}
           credits={credits}
+          onChangeAiEngine={(engine: AiEngineMode) =>
+            setCredits((prev) => ({ ...prev, preferredAiEngine: engine }))
+          }
           onAddMessage={(msg) =>
             setDirectorMessages((prev) => [...prev, msg])
           }
@@ -1082,7 +1941,20 @@ export default function App() {
         <ExportModal
           project={project}
           language={language}
+          onChangeFilmGrain={(nextGrain) =>
+            commitProjectChange((prev) => ({ ...prev, filmGrain: nextGrain }))
+          }
+          onChangeAspectRatio={(ratio: AspectRatioMode) =>
+            commitProjectChange((prev) => ({ ...prev, aspectRatio: ratio }))
+          }
           onClose={() => setExportOpen(false)}
+        />
+      )}
+
+      {shortcutsOpen && (
+        <KeyboardShortcutsModal
+          language={language}
+          onClose={() => setShortcutsOpen(false)}
         />
       )}
 
@@ -1100,43 +1972,30 @@ export default function App() {
               setFuture([]);
               setProject(target);
               setSelectedClipId(target.clips[0]?.id ?? null);
+              setSelectedAudioId(null);
+              setSelectedSubtitleId(null);
             }
           }}
-          onCreateProject={(title, director) => {
-            const fresh: FilmProject = {
-              ...DEFAULT_PROJECT,
-              id: `proj-${Date.now()}`,
-              title,
-              director,
-              clips: [
-                {
-                  ...DEFAULT_PROJECT.clips[0],
-                  id: `clip-${Date.now()}`,
-                  titleOverlay: title.toUpperCase(),
-                },
-              ],
-              audioClips: [],
-              subtitles: [],
-            };
-            setIsPlaying(false);
-            setCurrentTime(0);
-            setPast([]);
-            setFuture([]);
-            setProjects((prev) => [fresh, ...prev]);
-            setProject(fresh);
-            setSelectedClipId(fresh.clips[0].id);
+          onCreateProject={handleCreateMasterProject}
+          onUpdateActiveMeta={(patch) => {
+            commitProjectChange((prev) => ({ ...prev, ...patch }));
           }}
-          onRenameActive={(title, director) => {
-            commitProjectChange((prev) => ({ ...prev, title, director }));
-          }}
+          onDuplicateProject={handleDuplicateProject}
+          onSaveSnapshot={handleSaveMasterSnapshot}
+          onRestoreSnapshot={handleRestoreMasterSnapshot}
+          onDeleteSnapshot={handleDeleteMasterSnapshot}
           onImportProject={(imported) => {
+            const clean = sanitizeProject(imported);
             setIsPlaying(false);
             setCurrentTime(0);
             setPast([]);
             setFuture([]);
-            setProjects((prev) => [imported, ...prev]);
-            setProject(imported);
-            setSelectedClipId(imported.clips[0]?.id ?? null);
+            setProjects((prev) => [clean, ...prev]);
+            setProject(clean);
+            setSelectedClipId(clean.clips[0]?.id ?? null);
+            setSelectedAudioId(null);
+            setSelectedSubtitleId(null);
+            setActiveTab('timeline');
           }}
           onDeleteProject={(id) => {
             setProjects((prev) => {
@@ -1145,13 +2004,42 @@ export default function App() {
               if (project.id === id && remaining[0]) {
                 setProject(remaining[0]);
                 setSelectedClipId(remaining[0].clips[0]?.id ?? null);
+                setSelectedAudioId(null);
+                setSelectedSubtitleId(null);
                 setCurrentTime(0);
               }
               return remaining;
             });
           }}
+          onOpenExport={() => {
+            setProjectManagerOpen(false);
+            setExportOpen(true);
+          }}
           onClose={() => setProjectManagerOpen(false)}
         />
+      )}
+      <RingToolsMenu
+        isOpen={ringToolsOpen}
+        language={language}
+        activeTool={activeFocusTool}
+        projectTitle={project.title}
+        projectsCount={projects.length}
+        hasSelectedClip={Boolean(selectedWindow?.clip)}
+        hasSelectedAudio={Boolean(selectedAudioClip)}
+        hasVolumeClipboard={Boolean(volumeClipboard)}
+        canDeleteClip={Boolean(selectedAudioClip) || (Boolean(selectedClipId) && project.clips.length > 1)}
+        autoEditionLoading={autoEditionLoading}
+        onClose={() => setRingToolsOpen(false)}
+        onSelectTool={handleSelectRingTool}
+        onOpenReels={() => {
+          setIsPlaying(false);
+          setActiveTab('reels');
+        }}
+      />
+      {masterToast && (
+        <div className="fixed bottom-4 right-4 z-[70] px-3.5 py-2 rounded-lg bg-[#161922] border border-amber-400/40 text-xs text-amber-200 shadow-2xl pointer-events-none">
+          {masterToast}
+        </div>
       )}
       <OfflineIndicator language={language} />
     </div>
